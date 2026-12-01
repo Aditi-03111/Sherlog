@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>veronica_protocol — Automated Incident Investigation</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a href="/" class="brand" id="brand-home-link">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2 2 7l10 5 10-5-10-5Z"/>
+              <path d="m2 17 10 5 10-5"/>
+              <path d="m2 12 10 5 10-5"/>
+            </svg>
+          </span>
+          <span>
+            <span class="brand-title">veronica_protocol</span>
+            <span class="brand-subtitle">Automated RCA &amp; Human-in-the-Loop Triage</span>
+          </span>
+        </a>
+
+        <nav class="primary-nav" aria-label="Primary">
+          <a href="/" id="nav-home" class="nav-link" data-view="home" aria-current="page">Home</a>
+          <a href="/ui" id="nav-console" class="nav-link" data-view="console">Incident Console</a>
+          <a href="/docs" class="nav-link" target="_blank" rel="noopener">API Docs ↗</a>
+        </nav>
+      </div>
+
+      <div class="topbar-actions">
+        <div id="health-pill" class="health-pill" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="health-text">Checking agent…</span>
+        </div>
+
+        <button
+          id="theme-toggle"
+          type="button"
+          class="btn btn-ghost btn-sm theme-toggle"
+          aria-label="Toggle color scheme"
+        >
+          <span class="theme-icon theme-icon-dark" aria-hidden="true">☾</span>
+          <span class="theme-icon theme-icon-light" aria-hidden="true">☀</span>
+          <span class="theme-label-to-dark">Dark</span>
+          <span class="theme-label-to-light">Light</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <!-- =================================================================== -->
+    <!-- HOME PAGE VIEW                                                      -->
+    <!-- =================================================================== -->
+    <div id="home-view" class="home-view">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <span class="hero-eyebrow">
+            <span aria-hidden="true">⚡</span> AI-Powered Incident Triage · Human-in-the-Loop
+          </span>
+          <h1 id="hero-title" class="hero-title">
+            Find probable root causes before you even open Grafana.
+          </h1>
+          <p class="hero-subtitle">
+            veronica_protocol automates the first pass of production troubleshooting — collecting
+            telemetry across metrics, logs, Kubernetes events, deployments, and CI/CD pipelines to
+            deliver a confidence-scored report and risk-assessed fix.
+          </p>
+
+          <div class="hero-cta">
+            <button type="button" id="home-launch-console" class="btn btn-primary">
+              Launch Incident Console
+            </button>
+            <button type="button" id="home-run-sample" class="btn btn-secondary">
+              <span class="btn-spinner" aria-hidden="true" hidden></span>
+              <span id="home-sample-label">Run Sample Latency Investigation</span>
+            </button>
+          </div>
+
+          <p class="hero-safety">
+            <span aria-hidden="true">🛡️</span>
+            <strong>Nothing auto-executes:</strong> every recommended rollback, restart, or scale action waits for explicit engineer approval.
+          </p>
+        </div>
+
+        <div class="hero-terminal" aria-label="Sample investigation trace">
+          <div class="terminal-bar">
+            <span class="terminal-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </span>
+            <span class="terminal-title mono">veronica_protocol — sample trace</span>
+          </div>
+          <pre class="terminal-body"><code><span class="t-alert">🚨 Alert Received:</span> Production API latency increased to 8s
+  <span class="t-step">→ Metrics:</span>    CPU nominal, Memory nominal, p99 Latency 8.1s ↑
+  <span class="t-step">→ Logs:</span>       Database connection timeout errors spiked
+  <span class="t-step">→ Kubernetes:</span> Readiness probe latency elevated on api pods
+  <span class="t-step">→ Deployment:</span> Shipped 8 minutes ago (commit a1b2c3d)
+  <span class="t-step">→ Root Cause:</span> Recent release introduced DB pool regression
+  <span class="t-ok">→ Confidence:</span> 90% · <span class="t-ok">Recommendation:</span> ROLLBACK (Low risk)</code></pre>
+        </div>
+      </section>
+
+      <!-- Live Telemetry Strip -->
+      <section class="stats-strip" aria-label="Live agent status">
+        <article class="stat-card">
+          <span class="stat-label">Execution Mode</span>
+          <strong id="home-stat-mode" class="stat-value">Checking…</strong>
+          <span id="home-stat-mode-sub" class="stat-sub">Offline mock or live stack</span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Reasoning Engine</span>
+          <strong id="home-stat-provider" class="stat-value mono">—</strong>
+          <span class="stat-sub">Pluggable Gemini / OpenAI / Anthropic / Mock</span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Investigations Stored</span>
+          <strong id="home-stat-total" class="stat-value mono">0</strong>
+          <span id="home-stat-approved" class="stat-sub">0 approved by engineers</span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Safety Gate</span>
+          <strong class="stat-value">Human Approval</strong>
+          <span class="stat-sub">0 auto-executed remediations</span>
+        </article>
+      </section>
+
+      <!-- How It Works Pipeline -->
+      <section class="home-section" aria-labelledby="pipeline-heading">
+        <div class="section-head">
+          <h2 id="pipeline-heading">How the Investigation Pipeline Works</h2>
+          <p>One LangGraph / sequential pipeline powering both the CLI and FastAPI console.</p>
+        </div>
+
+        <ol class="pipeline-grid">
+          <li class="pipeline-step">
+            <span class="step-num mono" aria-hidden="true">01</span>
+            <h3>Alert Intake</h3>
+            <p>Accepts incident title, severity, service, namespace, and labels via UI, REST API, or CLI.</p>
+          </li>
+          <li class="pipeline-step">
+            <span class="step-num mono" aria-hidden="true">02</span>
+            <h3>Planner &amp; Memory</h3>
+            <p>Searches past reports for similar incidents and plans which telemetry collectors to query.</p>
+          </li>
+          <li class="pipeline-step">
+            <span class="step-num mono" aria-hidden="true">03</span>
+            <h3>Evidence Collection</h3>
+            <p>Pulls metrics, firing alerts, logs, K8s events, recent commits, and CI/CD pipeline runs.</p>
+          </li>
+          <li class="pipeline-step">
+            <span class="step-num mono" aria-hidden="true">04</span>
+            <h3>AI Reasoning Engine</h3>
+            <p>Correlates anomalies to rank probable root causes, contributing factors, confidence, and risk.</p>
+          </li>
+          <li class="pipeline-step">
+            <span class="step-num mono" aria-hidden="true">05</span>
+            <h3>Engineer Approval</h3>
+            <p>Outputs an actionable Markdown/JSON report and records explicit approve/reject sign-off.</p>
+          </li>
+        </ol>
+      </section>
+
+      <!-- Stack & Integrations + Live Recent Reports -->
+      <div class="home-two-col">
+        <section class="home-section panel" aria-labelledby="integrations-heading">
+          <div class="section-head-inline">
+            <h2 id="integrations-heading">Stack Integrations</h2>
+            <span class="panel-hint">Auto-falls back to mock data when unconfigured</span>
+          </div>
+
+          <div class="integrations-grid">
+            <div class="integration-card">
+              <h3>Monitoring &amp; Logs</h3>
+              <p>Latency, CPU/memory saturation, firing alerts, and error log bursts.</p>
+              <div class="tag-row">
+                <span class="badge badge-neutral">Prometheus</span>
+                <span class="badge badge-neutral">Alertmanager</span>
+                <span class="badge badge-neutral">Loki</span>
+              </div>
+            </div>
+
+            <div class="integration-card">
+              <h3>Kubernetes</h3>
+              <p>Pod restarts, OOMKills, readiness probes, and cluster warning events.</p>
+              <div class="tag-row">
+                <span class="badge badge-neutral">Kubernetes API</span>
+                <span class="badge badge-neutral">Pods &amp; Events</span>
+              </div>
+            </div>
+
+            <div class="integration-card">
+              <h3>CI/CD &amp; Deployments</h3>
+              <p>Recent commits, rollout diffs, and failing build or deploy jobs.</p>
+              <div class="tag-row">
+                <span class="badge badge-neutral">GitHub</span>
+                <span class="badge badge-neutral">Jenkins</span>
+              </div>
+            </div>
+
+            <div class="integration-card">
+              <h3>Pluggable LLMs</h3>
+              <p>LLM-agnostic interface with offline rule-based fallback.</p>
+              <div class="tag-row">
+                <span class="badge badge-info">Gemini</span>
+                <span class="badge badge-neutral">OpenAI</span>
+                <span class="badge badge-neutral">Anthropic</span>
+                <span class="badge badge-neutral">Mock</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="home-section panel" aria-labelledby="home-recent-heading">
+          <div class="section-head-inline">
+            <h2 id="home-recent-heading">Recent Investigations</h2>
+            <button type="button" id="home-view-all-btn" class="btn btn-ghost btn-xs">
+              Open Console →
+            </button>
+          </div>
+
+          <div id="home-recent-list" class="home-recent-list">
+            <p class="empty-hint">No investigations run in this session yet.</p>
+          </div>
+
+          <div class="home-scenarios">
+            <span class="presets-label">Try a scenario in the Console:</span>
+            <div class="preset-chips">
+              <button
+                type="button"
+                class="chip home-scenario-btn"
+                data-preset-title="Production API latency increased to 8 seconds"
+                data-preset-service="api"
+                data-preset-namespace="production"
+                data-preset-severity="critical"
+                data-preset-description="p99 checkout latency jumped from 180ms to 8.1s right after the latest release."
+              >API Latency Spike</button>
+              <button
+                type="button"
+                class="chip home-scenario-btn"
+                data-preset-title="Checkout pods entering CrashLoopBackOff with OOMKilled"
+                data-preset-service="checkout-worker"
+                data-preset-namespace="payments"
+                data-preset-severity="high"
+                data-preset-description="Kubernetes restarted checkout-worker pods 6 times in 10 minutes with exit code 137."
+              >Pod OOMKilled</button>
+              <button
+                type="button"
+                class="chip home-scenario-btn"
+                data-preset-title="Elevated 502 Bad Gateway responses on ingress"
+                data-preset-service="edge-gateway"
+                data-preset-namespace="ingress"
+                data-preset-severity="high"
+                data-preset-description="Users report intermittent 502 errors after deployment rollover."
+              >Ingress 502 Errors</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <footer class="home-footer">
+        <span>veronica_protocol · Automated Incident Investigation</span>
+        <div class="footer-links">
+          <a href="/health" target="_blank" rel="noopener">GET /health</a>
+          <a href="/reports" target="_blank" rel="noopener">GET /reports</a>
+          <a href="/docs" target="_blank" rel="noopener">OpenAPI /docs</a>
+        </div>
+      </footer>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- INCIDENT CONSOLE WORKSPACE VIEW                                     -->
+    <!-- =================================================================== -->
+    <div id="console-view" class="workspace" hidden>
+      <aside class="sidebar" aria-label="Investigation controls and report history">
+        <section class="panel" aria-labelledby="investigate-heading">
+          <div class="panel-header">
+            <h1 id="investigate-heading" class="panel-title">New Investigation</h1>
+            <span class="panel-hint">Collects evidence &amp; proposes remediation</span>
+          </div>
+
+          <div class="presets" aria-label="Quick incident presets">
+            <span class="presets-label">Quick scenarios:</span>
+            <div class="preset-chips">
+              <button
+                type="button"
+                class="chip console-preset-btn"
+                data-preset-title="Production API latency increased to 8 seconds"
+                data-preset-service="api"
+                data-preset-namespace="production"
+                data-preset-severity="critical"
+                data-preset-description="p99 checkout latency jumped from 180ms to 8.1s right after the latest release."
+              >API Latency Spike</button>
+              <button
+                type="button"
+                class="chip console-preset-btn"
+                data-preset-title="Checkout pods entering CrashLoopBackOff with OOMKilled"
+                data-preset-service="checkout-worker"
+                data-preset-namespace="payments"
+                data-preset-severity="high"
+                data-preset-description="Kubernetes restarted checkout-worker pods 6 times in 10 minutes with exit code 137."
+              >Pod OOMKilled</button>
+              <button
+                type="button"
+                class="chip console-preset-btn"
+                data-preset-title="Elevated 502 Bad Gateway responses on ingress"
+                data-preset-service="edge-gateway"
+                data-preset-namespace="ingress"
+                data-preset-severity="high"
+                data-preset-description="Users report intermittent 502 errors after deployment rollover."
+              >Ingress 502 Errors</button>
+            </div>
+          </div>
+
+          <form id="investigate-form" class="investigate-form" aria-labelledby="investigate-heading" novalidate>
+            <div class="field">
+              <label for="incident-title">
+                Incident Title <span class="required-mark" aria-hidden="true">*</span>
+              </label>
+              <span id="title-hint" class="hint">Describe the alert or symptom (at least 3 characters).</span>
+              <input
+                type="text"
+                id="incident-title"
+                name="title"
+                required
+                minlength="3"
+                maxlength="240"
+                placeholder="e.g. Production API latency increased to 8 seconds"
+                aria-describedby="title-hint"
+                aria-invalid="false"
+                data-error="title-error"
+                enterkeyhint="next"
+              >
+              <div id="title-error" class="error-msg">
+                <span role="img" aria-label="Error">⚠</span> Enter an incident title (at least 3 characters).
+              </div>
+            </div>
+
+            <fieldset class="field fieldset-severity">
+              <legend>Severity</legend>
+              <div class="severity-radios">
+                <label class="radio-pill sev-critical">
+                  <input type="radio" name="severity" value="critical">
+                  <span>Critical</span>
+                </label>
+                <label class="radio-pill sev-high">
+                  <input type="radio" name="severity" value="high" checked>
+                  <span>High</span>
+                </label>
+                <label class="radio-pill sev-medium">
+                  <input type="radio" name="severity" value="medium">
+                  <span>Medium</span>
+                </label>
+                <label class="radio-pill sev-low">
+                  <input type="radio" name="severity" value="low">
+                  <span>Low</span>
+                </label>
+                <label class="radio-pill sev-info">
+                  <input type="radio" name="severity" value="info">
+                  <span>Info</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="incident-service">Service</label>
+                <input
+                  type="text"
+                  id="incident-service"
+                  name="service"
+                  placeholder="e.g. api"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="next"
+                >
+              </div>
+              <div class="field">
+                <label for="incident-namespace">Namespace</label>
+                <input
+                  type="text"
+                  id="incident-namespace"
+                  name="namespace"
+                  placeholder="e.g. production"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="next"
+                >
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="incident-description">Context / Description</label>
+              <textarea
+                id="incident-description"
+                name="description"
+                rows="3"
+                placeholder="Optional alert payload, affected endpoints, or customer impact…"
+              ></textarea>
+            </div>
+
+            <div class="field">
+              <div class="labels-header">
+                <label for="label-key-0">Labels (optional)</label>
+                <button type="button" id="add-label-btn" class="btn btn-ghost btn-xs">+ Add label</button>
+              </div>
+              <div id="labels-list" class="labels-list">
+                <div class="label-pair">
+                  <input
+                    type="text"
+                    id="label-key-0"
+                    class="label-key"
+                    placeholder="key (e.g. env)"
+                    aria-label="Label key"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  >
+                  <input
+                    type="text"
+                    class="label-val"
+                    placeholder="value (e.g. prod)"
+                    aria-label="Label value"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  >
+                  <button type="button" class="btn btn-ghost btn-xs remove-label-btn" aria-label="Remove label row">✕</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="form-feedback" class="form-feedback" role="status" aria-live="polite" hidden></div>
+
+            <div class="form-actions">
+              <button type="submit" id="investigate-submit" class="btn btn-primary btn-block">
+                <span class="btn-spinner" aria-hidden="true" hidden></span>
+                <span id="investigate-submit-label">Run Investigation</span>
+              </button>
+              <button type="reset" class="btn btn-ghost">Reset</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel history-panel" aria-labelledby="history-heading">
+          <div class="panel-header">
+            <div class="history-title-row">
+              <h2 id="history-heading" class="panel-title">Recent Reports</h2>
+              <span id="history-count" class="count-badge">0</span>
+            </div>
+            <button type="button" id="refresh-reports-btn" class="btn btn-ghost btn-xs" aria-label="Refresh report history">
+              Refresh
+            </button>
+          </div>
+
+          <search class="history-search">
+            <label for="history-filter" class="visually-hidden">Filter recent reports</label>
+            <input
+              type="search"
+              id="history-filter"
+              placeholder="Filter by title, ID, or action…"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            >
+          </search>
+
+          <div id="history-list" class="history-list" role="list">
+            <p class="empty-hint">No investigations yet. Run one above to see reports here.</p>
+          </div>
+
+          <div id="history-pagination" class="history-pagination" hidden>
+            <button type="button" id="history-prev" class="btn btn-ghost btn-xs">← Prev</button>
+            <span id="history-page-info" class="page-info"></span>
+            <button type="button" id="history-next" class="btn btn-ghost btn-xs">Next →</button>
+          </div>
+        </section>
+      </aside>
+
+      <section class="main-panel" aria-label="Incident report viewer">
+        <section id="empty-state" class="panel empty-state">
+          <div class="empty-state-icon" aria-hidden="true">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"/>
+              <path d="m21 21-4.3-4.3"/>
+              <path d="M11 8v3"/>
+              <path d="M11 14h.01"/>
+            </svg>
+          </div>
+          <h2>Ready to investigate an incident</h2>
+          <p>
+            Submit an alert on the left or choose a quick scenario. The agent will gather
+            telemetry across Prometheus, Alertmanager, Loki, Kubernetes, GitHub, and Jenkins,
+            then synthesize a root cause report for your review.
+          </p>
+          <p class="safety-note">
+            <strong>Human-in-the-loop safety:</strong> Nothing auto-executes — every proposed remediation requires explicit engineer approval.
+          </p>
+        </section>
+
+        <article id="report-view" class="report-view" hidden aria-live="polite">
+          <header class="panel report-header">
+            <div class="report-header-top">
+              <div class="report-badges" id="report-badges"></div>
+              <div class="report-actions">
+                <button type="button" id="open-approval-btn" class="btn btn-primary btn-sm">
+                  Review &amp; Approve
+                </button>
+                <button type="button" id="view-markdown-btn" class="btn btn-secondary btn-sm">
+                  Markdown
+                </button>
+                <button type="button" id="view-json-btn" class="btn btn-ghost btn-sm">
+                  Raw JSON
+                </button>
+              </div>
+            </div>
+
+            <h2 id="report-title" class="report-title"></h2>
+            <p id="report-description" class="report-description" hidden></p>
+
+            <dl class="report-meta" id="report-meta"></dl>
+          </header>
+
+          <section class="panel rca-card" aria-labelledby="rca-heading">
+            <div class="rca-top">
+              <div>
+                <h3 id="rca-heading" class="section-heading">Root Cause Analysis</h3>
+                <p id="rca-summary" class="rca-summary"></p>
+              </div>
+              <div class="confidence-box">
+                <span class="confidence-label">Confidence</span>
+                <span id="rca-confidence-value" class="confidence-value">0%</span>
+                <progress id="rca-confidence-bar" max="100" value="0"></progress>
+              </div>
+            </div>
+
+            <div class="rca-grid">
+              <div class="rca-box">
+                <h4>Recommended Action</h4>
+                <div class="action-line">
+                  <span id="rca-action-badge" class="badge badge-action"></span>
+                </div>
+                <p id="rca-recommendation-detail" class="rca-detail"></p>
+              </div>
+
+              <div class="rca-box">
+                <h4>Risk Assessment</h4>
+                <p id="rca-risk" class="rca-detail"></p>
+              </div>
+            </div>
+
+            <div id="factors-wrap" class="factors-wrap" hidden>
+              <h4>Contributing Factors</h4>
+              <ul id="rca-factors" class="factors-list"></ul>
+            </div>
+          </section>
+
+          <div class="two-col-cards">
+            <section class="panel" aria-labelledby="timeline-heading">
+              <h3 id="timeline-heading" class="section-heading">Investigation Timeline</h3>
+              <ol id="report-timeline" class="timeline-list"></ol>
+            </section>
+
+            <section class="panel" aria-labelledby="similar-heading">
+              <h3 id="similar-heading" class="section-heading">Similar Past Incidents</h3>
+              <div id="similar-list" class="similar-list"></div>
+            </section>
+          </div>
+
+          <section class="panel evidence-panel" aria-labelledby="evidence-caption">
+            <div class="evidence-header">
+              <div>
+                <h3 id="evidence-caption" class="section-heading">Collected Evidence</h3>
+                <span id="evidence-summary-count" class="panel-hint"></span>
+              </div>
+              <search class="evidence-controls">
+                <label for="evidence-source-filter" class="visually-hidden">Filter by source</label>
+                <select id="evidence-source-filter">
+                  <option value="all">All sources</option>
+                </select>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="evidence-anomalies-only">
+                  <span>Anomalies only</span>
+                </label>
+              </search>
+            </div>
+
+            <div tabindex="0" role="region" aria-labelledby="evidence-caption" class="table-wrapper">
+              <table id="evidence-table" class="evidence-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Source</th>
+                    <th scope="col">Kind</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Severity</th>
+                    <th scope="col">Finding</th>
+                  </tr>
+                </thead>
+                <tbody id="evidence-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </article>
+      </section>
+    </div>
+  </main>
+
+  <!-- Human-in-the-loop Approval Modal -->
+  <dialog id="approval-dialog" closedby="any" aria-labelledby="approval-dialog-title">
+    <div class="dialog-surface">
+      <div class="dialog-header">
+        <h1 id="approval-dialog-title">Remediation Approval Gate</h1>
+        <button type="button" id="approval-close-x" class="btn btn-ghost btn-xs" aria-label="Close dialog">✕</button>
+      </div>
+      <p class="dialog-intro">
+        Nothing executes automatically. Record your human decision on the proposed remediation for
+        <strong id="approval-target-id"></strong>:
+      </p>
+      <div id="approval-proposed-box" class="approval-proposed-box"></div>
+
+      <form id="approval-form" method="dialog">
+        <fieldset class="field">
+          <legend>Decision</legend>
+          <div class="decision-radios">
+            <label class="radio-card">
+              <input type="radio" name="decision" value="approve" checked>
+              <span><strong>Approve</strong> — Authorize recommended action</span>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="decision" value="reject">
+              <span><strong>Reject</strong> — Hold &amp; continue manual investigation</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="field">
+          <label for="approval-note">Audit Note (optional)</label>
+          <textarea
+            id="approval-note"
+            name="note"
+            rows="3"
+            placeholder="e.g. Verified DB pool regression in commit a1b2c3d; rolling back."
+          ></textarea>
+        </div>
+
+        <div id="approval-error" class="form-feedback error" role="alert" hidden></div>
+
+        <div class="dialog-actions">
+          <button type="button" id="approval-cancel-btn" class="btn btn-ghost" autofocus>Cancel</button>
+          <button type="submit" id="approval-submit-btn" class="btn btn-primary">Record Decision</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Markdown / Raw JSON Preview Modal -->
+  <dialog id="preview-dialog" closedby="any" aria-labelledby="preview-dialog-title">
+    <div class="dialog-surface dialog-surface-wide">
+      <div class="dialog-header">
+        <h1 id="preview-dialog-title">Report Export</h1>
+        <div class="dialog-header-actions">
+          <button type="button" id="preview-copy-btn" class="btn btn-secondary btn-sm">Copy</button>
+          <button type="button" id="preview-download-btn" class="btn btn-primary btn-sm">Download</button>
+          <button type="button" id="preview-close-btn" class="btn btn-ghost btn-sm" autofocus>Close</button>
+        </div>
+      </div>
+      <pre id="preview-code" class="preview-code" tabindex="0"></pre>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

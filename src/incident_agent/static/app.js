@@ -1,0 +1,1119 @@
+/* veronica_protocol — Frontend Console Logic */
+
+(() => {
+  "use strict";
+
+  // -------------------------------------------------------------------------
+  // State
+  // -------------------------------------------------------------------------
+  const state = {
+    view: window.location.pathname.startsWith("/ui") ? "console" : "home",
+    currentReport: null,
+    reportsPage: { total: 0, limit: 20, offset: 0, items: [] },
+    previewMode: "markdown", // "markdown" | "json"
+    previewContent: "",
+    previewFilename: "report.md",
+  };
+
+  // -------------------------------------------------------------------------
+  // View Navigation (Home <-> Incident Console)
+  // -------------------------------------------------------------------------
+  function setView(view, { push = true } = {}) {
+    state.view = view === "console" ? "console" : "home";
+    const isHome = state.view === "home";
+
+    $("#home-view").hidden = !isHome;
+    $("#console-view").hidden = isHome;
+
+    $("#nav-home").setAttribute("aria-current", isHome ? "page" : "false");
+    $("#nav-console").setAttribute("aria-current", isHome ? "false" : "page");
+
+    if (push) {
+      const targetUrl = isHome ? "/" : "/ui";
+      if (window.location.pathname !== targetUrl) {
+        window.history.pushState({ view: state.view }, "", targetUrl);
+      }
+    }
+  }
+
+  function applyPresetToForm(sourceEl) {
+    const form = $("#investigate-form");
+    $("#incident-title").value = sourceEl.dataset.presetTitle || "";
+    $("#incident-service").value = sourceEl.dataset.presetService || "";
+    $("#incident-namespace").value = sourceEl.dataset.presetNamespace || "";
+    $("#incident-description").value = sourceEl.dataset.presetDescription || "";
+    const sev = sourceEl.dataset.presetSeverity || "high";
+    const radio = form.querySelector(`input[name="severity"][value="${sev}"]`);
+    if (radio) radio.checked = true;
+    clearFormFeedback();
+  }
+
+  // -------------------------------------------------------------------------
+  // DOM Helpers (XSS-safe: never use innerHTML for dynamic values)
+  // -------------------------------------------------------------------------
+  const $ = (sel) => document.querySelector(sel);
+
+  function el(tag, attrs = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined) continue;
+      if (k === "className") node.className = v;
+      else if (k === "textContent") node.textContent = v;
+      else if (k === "dataset") Object.assign(node.dataset, v);
+      else node.setAttribute(k, String(v));
+    }
+    for (const child of Array.isArray(children) ? children : [children]) {
+      if (child === null || child === undefined) continue;
+      node.append(typeof child === "string" ? document.createTextNode(child) : child);
+    }
+    return node;
+  }
+
+  const dateFormatter = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+
+  function formatTimestamp(isoString) {
+    try {
+      return dateFormatter.format(new Date(isoString));
+    } catch (_) {
+      return isoString || "";
+    }
+  }
+
+  function severityIcon(sev) {
+    switch (sev) {
+      case "critical":
+        return "⛔";
+      case "high":
+        return "▲";
+      case "medium":
+        return "◆";
+      case "low":
+        return "●";
+      default:
+        return "ℹ";
+    }
+  }
+
+  function badgeForSeverity(sev) {
+    const s = String(sev || "info").toLowerCase();
+    return el("span", { className: `badge badge-${s}` }, [
+      el("span", { "aria-hidden": "true", textContent: severityIcon(s) }),
+      ` ${s.toUpperCase()}`,
+    ]);
+  }
+
+  function badgeForApproval(report) {
+    const hasHumanRejection = (report.timeline || []).some((line) =>
+      line.includes("human rejected")
+    );
+    if (report.approved) {
+      return el("span", { className: "badge badge-ok" }, [
+        el("span", { "aria-hidden": "true", textContent: "✓" }),
+        " Approved",
+      ]);
+    }
+    if (hasHumanRejection) {
+      return el("span", { className: "badge badge-critical" }, [
+        el("span", { "aria-hidden": "true", textContent: "✕" }),
+        " Rejected",
+      ]);
+    }
+    return el("span", { className: "badge badge-high" }, [
+      el("span", { "aria-hidden": "true", textContent: "⏳" }),
+      " Pending Approval",
+    ]);
+  }
+
+  // -------------------------------------------------------------------------
+  // Color Scheme Toggle (Modern Web Guidance: two-state toggle + storage sync)
+  // -------------------------------------------------------------------------
+  function initThemeToggle() {
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    const toggleBtn = $("#theme-toggle");
+    const mql = window.matchMedia("(prefers-color-scheme: dark)");
+
+    const systemScheme = () => (mql.matches ? "dark" : "light");
+    const currentScheme = () => {
+      const content = meta.getAttribute("content");
+      if (content === "light" || content === "dark") return content;
+      return systemScheme();
+    };
+
+    const updateButtonA11y = () => {
+      const active = currentScheme();
+      toggleBtn.setAttribute(
+        "aria-label",
+        active === "dark" ? "Switch to light theme" : "Switch to dark theme"
+      );
+    };
+
+    toggleBtn.addEventListener("click", () => {
+      const target = currentScheme() === "dark" ? "light" : "dark";
+      const sys = systemScheme();
+      try {
+        if (target === sys) {
+          localStorage.removeItem("color-scheme");
+          meta.setAttribute("content", "light dark");
+        } else {
+          localStorage.setItem("color-scheme", target);
+          meta.setAttribute("content", target);
+        }
+      } catch (_) {
+        meta.setAttribute("content", target === sys ? "light dark" : target);
+      }
+      updateButtonA11y();
+    });
+
+    mql.addEventListener("change", updateButtonA11y);
+    window.addEventListener("storage", (e) => {
+      if (e.key === "color-scheme") {
+        meta.setAttribute("content", e.newValue ?? "light dark");
+        updateButtonA11y();
+      }
+    });
+
+    updateButtonA11y();
+  }
+
+  // -------------------------------------------------------------------------
+  // Accessible Form Validation & Error Announcer (Modern Web Guidance)
+  // -------------------------------------------------------------------------
+  function initFormAccessibility(form) {
+    const linkError = (input, shown) => {
+      const errorId = input.dataset.error;
+      if (!errorId) return;
+      const ids = (input.getAttribute("aria-describedby") || "")
+        .split(/\s+/)
+        .filter((id) => id && id !== errorId);
+      if (shown) ids.push(errorId);
+      if (ids.length) input.setAttribute("aria-describedby", ids.join(" "));
+      else input.removeAttribute("aria-describedby");
+    };
+
+    const announcer = el("div", {
+      className: "visually-hidden",
+      "aria-live": "polite",
+    });
+    document.body.append(announcer);
+    let announceTimer;
+    let announcedField;
+
+    const spokenText = (node) => {
+      const copy = node.cloneNode(true);
+      copy.querySelectorAll('[aria-hidden="true"]').forEach((n) => n.remove());
+      copy
+        .querySelectorAll('[role="img"][aria-label]')
+        .forEach((n) => n.replaceWith(`${n.getAttribute("aria-label")}: `));
+      return copy.textContent.replace(/\s+/g, " ").trim();
+    };
+
+    const announceError = (input) => {
+      const error = document.getElementById(input.dataset.error);
+      if (!error) return;
+      const label = input.labels?.[0] ? `${spokenText(input.labels[0])}: ` : "";
+      clearTimeout(announceTimer);
+      announcer.textContent = "";
+      announcedField = input;
+      announceTimer = setTimeout(() => {
+        announcer.textContent = label + spokenText(error);
+      }, 450);
+    };
+
+    const supportsUserInvalid = CSS.supports("selector(:user-invalid)");
+    const dirtyState = new WeakMap();
+    const flagged = new WeakSet();
+    const announced = new WeakSet();
+
+    const syncField = (input, announce = false, forceCheck = false) => {
+      if (!input.matches?.("input, select, textarea")) return;
+      if (!input.willValidate) return;
+
+      let invalid = false;
+      if (supportsUserInvalid) {
+        invalid = input.matches(":user-invalid");
+      } else {
+        const st = dirtyState.get(input);
+        if (forceCheck || (st && st.hasBlurred && st.hasInteracted)) {
+          invalid = !input.validity.valid;
+          input.classList.toggle("user-invalid-fallback", invalid);
+          input.classList.toggle("user-valid-fallback", !invalid);
+        }
+      }
+
+      if (invalid) {
+        if (announce && !announced.has(input)) {
+          announceError(input);
+          announced.add(input);
+        }
+        input.setAttribute("aria-invalid", "true");
+        linkError(input, true);
+        flagged.add(input);
+      } else if (flagged.has(input) || input.getAttribute("aria-invalid") !== "true") {
+        input.setAttribute("aria-invalid", "false");
+        linkError(input, false);
+        flagged.delete(input);
+        announced.delete(input);
+        if (announcedField === input) {
+          clearTimeout(announceTimer);
+          announcer.textContent = "";
+        }
+      }
+    };
+
+    form.querySelectorAll("input, select, textarea").forEach((ctrl) => syncField(ctrl));
+
+    form.addEventListener(
+      "blur",
+      (e) => {
+        const st = dirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+        st.hasBlurred = true;
+        dirtyState.set(e.target, st);
+        syncField(e.target, true);
+      },
+      true
+    );
+
+    form.addEventListener("input", (e) => {
+      const st = dirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+      st.hasInteracted = true;
+      dirtyState.set(e.target, st);
+      if (e.target.hasAttribute("aria-invalid")) syncField(e.target);
+    });
+
+    form.addEventListener(
+      "change",
+      (e) => {
+        const st = dirtyState.get(e.target) || { hasInteracted: false, hasBlurred: false };
+        st.hasInteracted = true;
+        dirtyState.set(e.target, st);
+        syncField(e.target, true);
+      },
+      true
+    );
+
+    form.addEventListener(
+      "invalid",
+      (e) => {
+        announced.add(e.target);
+        dirtyState.set(e.target, { hasInteracted: true, hasBlurred: true });
+        syncField(e.target, false, true);
+      },
+      true
+    );
+
+    form.addEventListener(
+      "reset",
+      () => {
+        setTimeout(() => {
+          [...form.elements].forEach((ctrl) => {
+            dirtyState.delete(ctrl);
+            ctrl.classList.remove("user-invalid-fallback", "user-valid-fallback");
+            syncField(ctrl);
+          });
+        });
+      },
+      true
+    );
+
+    return {
+      validateAll() {
+        let firstInvalid = null;
+        for (const ctrl of form.elements) {
+          if (!ctrl.willValidate) continue;
+          if (!ctrl.checkValidity()) {
+            dirtyState.set(ctrl, { hasInteracted: true, hasBlurred: true });
+            syncField(ctrl, false, true);
+            if (!firstInvalid) firstInvalid = ctrl;
+          }
+        }
+        if (firstInvalid) {
+          firstInvalid.focus();
+          return false;
+        }
+        return true;
+      },
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Dialog Light-Dismiss Fallback (Modern Web Guidance)
+  // -------------------------------------------------------------------------
+  function initDialogLightDismissFallback() {
+    if ("closedBy" in HTMLDialogElement.prototype) return;
+    const outside = (e, dialog) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+      let pressedOutside = false;
+      dialog.addEventListener("pointerdown", (e) => {
+        pressedOutside = outside(e, dialog);
+      });
+      dialog.addEventListener("pointerup", (e) => {
+        if (pressedOutside && outside(e, dialog)) dialog.close();
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // API Client
+  // -------------------------------------------------------------------------
+  async function apiFetch(url, options = {}) {
+    const resp = await fetch(url, options);
+    if (!resp.ok) {
+      let msg = `Request failed (${resp.status})`;
+      try {
+        const body = await resp.json();
+        if (body.detail) msg = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    const contentType = resp.headers.get("content-type") || "";
+    return contentType.includes("application/json") ? resp.json() : resp.text();
+  }
+
+  // -------------------------------------------------------------------------
+  // Health Status
+  // -------------------------------------------------------------------------
+  async function loadHealth() {
+    const pill = $("#health-pill");
+    const text = $("#health-text");
+    const modeEl = $("#home-stat-mode");
+    const modeSubEl = $("#home-stat-mode-sub");
+    const providerEl = $("#home-stat-provider");
+    try {
+      const data = await apiFetch("/health");
+      pill.classList.remove("is-offline");
+      pill.classList.add("is-online");
+      const mode = data.mock_mode ? "Mock Mode" : "Live Mode";
+      text.textContent = `${mode} · ${data.llm_provider}`;
+      modeEl.textContent = mode;
+      modeSubEl.textContent = data.mock_mode
+        ? "Offline synthetic collectors active"
+        : "Connected to configured stack";
+      providerEl.textContent = data.llm_provider;
+    } catch (_) {
+      pill.classList.remove("is-online");
+      pill.classList.add("is-offline");
+      text.textContent = "Agent unreachable";
+      modeEl.textContent = "Offline";
+      modeSubEl.textContent = "Cannot reach /health endpoint";
+      providerEl.textContent = "—";
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Report History List
+  // -------------------------------------------------------------------------
+  async function loadReports(offset = state.reportsPage.offset) {
+    try {
+      const data = await apiFetch(`/reports?limit=${state.reportsPage.limit}&offset=${offset}`);
+      state.reportsPage = data;
+      renderHistoryList();
+      renderHomeRecent();
+    } catch (err) {
+      const list = $("#history-list");
+      list.replaceChildren(
+        el("p", { className: "empty-hint", textContent: `Failed to load history: ${err.message}` })
+      );
+    }
+  }
+
+  function renderHomeRecent() {
+    const { total, items } = state.reportsPage;
+    const approvedCount = items.filter((i) => i.approved).length;
+    $("#home-stat-total").textContent = String(total);
+    $("#home-stat-approved").textContent = `${approvedCount} approved in current page`;
+
+    const container = $("#home-recent-list");
+    const previewItems = items.slice(0, 4);
+    if (!previewItems.length) {
+      container.replaceChildren(
+        el("p", {
+          className: "empty-hint",
+          textContent: "No investigations run in this session yet. Try the sample trace or choose a scenario below.",
+        })
+      );
+      return;
+    }
+
+    container.replaceChildren(
+      ...previewItems.map((item) => {
+        const btn = el("button", { type: "button", className: "history-item" }, [
+          el("div", { className: "history-item-top" }, [
+            badgeForSeverity(item.severity),
+            el("span", { className: "mono", textContent: item.id }),
+          ]),
+          el("div", { className: "history-item-title", textContent: item.incident_title }),
+          el("div", { className: "history-item-meta" }, [
+            el("span", { textContent: `${Math.round(item.confidence * 100)}% conf` }),
+            el("span", { textContent: item.recommended_action.toUpperCase() }),
+            el("span", { textContent: item.approved ? "✓ Approved" : "Pending" }),
+            el("span", { textContent: formatTimestamp(item.generated_at) }),
+          ]),
+        ]);
+        btn.addEventListener("click", async () => {
+          setView("console");
+          await selectReport(item.id);
+        });
+        return btn;
+      })
+    );
+  }
+
+  function renderHistoryList() {
+    const list = $("#history-list");
+    const countBadge = $("#history-count");
+    const filterTerm = ($("#history-filter").value || "").trim().toLowerCase();
+    const { total, limit, offset, items } = state.reportsPage;
+
+    countBadge.textContent = String(total);
+
+    const filtered = filterTerm
+      ? items.filter(
+          (item) =>
+            item.incident_title.toLowerCase().includes(filterTerm) ||
+            item.id.toLowerCase().includes(filterTerm) ||
+            item.recommended_action.toLowerCase().includes(filterTerm)
+        )
+      : items;
+
+    if (!filtered.length) {
+      const msg = total === 0
+        ? "No investigations yet. Run one above to see reports here."
+        : "No reports match your filter.";
+      list.replaceChildren(el("p", { className: "empty-hint", textContent: msg }));
+    } else {
+      const nodes = filtered.map((item) => {
+        const isCurrent = state.currentReport?.id === item.id;
+        const btn = el(
+          "button",
+          {
+            type: "button",
+            className: "history-item",
+            role: "listitem",
+            "aria-current": isCurrent ? "true" : "false",
+          },
+          [
+            el("div", { className: "history-item-top" }, [
+              badgeForSeverity(item.severity),
+              el("span", { className: "mono", textContent: item.id }),
+            ]),
+            el("div", { className: "history-item-title", textContent: item.incident_title }),
+            el("div", { className: "history-item-meta" }, [
+              el("span", { textContent: `${Math.round(item.confidence * 100)}% conf` }),
+              el("span", { textContent: item.recommended_action.toUpperCase() }),
+              el("span", { textContent: item.approved ? "✓ Approved" : "Pending" }),
+              el("span", { textContent: formatTimestamp(item.generated_at) }),
+            ]),
+          ]
+        );
+        btn.addEventListener("click", () => selectReport(item.id));
+        return btn;
+      });
+      list.replaceChildren(...nodes);
+    }
+
+    const pager = $("#history-pagination");
+    if (total > limit) {
+      pager.hidden = false;
+      const start = offset + 1;
+      const end = Math.min(offset + items.length, total);
+      $("#history-page-info").textContent = `${start}–${end} of ${total}`;
+      $("#history-prev").disabled = offset <= 0;
+      $("#history-next").disabled = offset + limit >= total;
+    } else {
+      pager.hidden = true;
+    }
+  }
+
+  async function selectReport(reportId) {
+    try {
+      const report = await apiFetch(`/reports/${encodeURIComponent(reportId)}`);
+      renderReport(report);
+      renderHistoryList();
+    } catch (err) {
+      showFormFeedback(`Could not load report ${reportId}: ${err.message}`, "error");
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Render Full Incident Report
+  // -------------------------------------------------------------------------
+  function renderReport(report) {
+    state.currentReport = report;
+    $("#empty-state").hidden = true;
+    $("#report-view").hidden = false;
+
+    const inc = report.incident;
+    const rc = report.root_cause;
+
+    // Badges
+    $("#report-badges").replaceChildren(
+      badgeForSeverity(inc.severity),
+      badgeForApproval(report),
+      el("span", { className: "badge badge-neutral", textContent: `Provider: ${report.provider}` })
+    );
+
+    $("#report-title").textContent = inc.title;
+    const descEl = $("#report-description");
+    if (inc.description) {
+      descEl.hidden = false;
+      descEl.textContent = inc.description;
+    } else {
+      descEl.hidden = true;
+      descEl.textContent = "";
+    }
+
+    // Metadata <dl>
+    const metaItems = [
+      ["Report ID", report.id, true],
+      ["Generated", formatTimestamp(report.generated_at), false],
+    ];
+    if (inc.service) metaItems.push(["Service", inc.service, true]);
+    if (inc.namespace) metaItems.push(["Namespace", inc.namespace, true]);
+    const labelEntries = Object.entries(inc.labels || {});
+    if (labelEntries.length) {
+      metaItems.push(["Labels", labelEntries.map(([k, v]) => `${k}=${v}`).join(", "), true]);
+    }
+    $("#report-meta").replaceChildren(
+      ...metaItems.map(([dtText, ddText, mono]) =>
+        el("div", {}, [
+          el("dt", { textContent: `${dtText}:` }),
+          el("dd", { className: mono ? "mono" : "", textContent: ddText }),
+        ])
+      )
+    );
+
+    // Root cause
+    const confPct = Math.round((rc.confidence || 0) * 100);
+    $("#rca-summary").textContent = rc.summary;
+    $("#rca-confidence-value").textContent = `${confPct}%`;
+    $("#rca-confidence-bar").value = confPct;
+    $("#rca-action-badge").textContent = (rc.recommended_action || "investigate").toUpperCase();
+    $("#rca-recommendation-detail").textContent =
+      rc.recommendation_detail || "No additional remediation notes provided.";
+    $("#rca-risk").textContent = rc.risk || "Not specified.";
+
+    const factorsWrap = $("#factors-wrap");
+    if (rc.contributing_factors && rc.contributing_factors.length) {
+      factorsWrap.hidden = false;
+      $("#rca-factors").replaceChildren(
+        ...rc.contributing_factors.map((f) => el("li", { textContent: f }))
+      );
+    } else {
+      factorsWrap.hidden = true;
+    }
+
+    // Timeline
+    const timelineEl = $("#report-timeline");
+    if (report.timeline && report.timeline.length) {
+      timelineEl.replaceChildren(
+        ...report.timeline.map((line) =>
+          el("li", {
+            className: line.includes("human ") ? "is-human" : "",
+            textContent: line,
+          })
+        )
+      );
+    } else {
+      timelineEl.replaceChildren(el("li", { textContent: "No timeline entries recorded." }));
+    }
+
+    // Similar incidents
+    const similarEl = $("#similar-list");
+    if (report.similar_incidents && report.similar_incidents.length) {
+      similarEl.replaceChildren(
+        ...report.similar_incidents.map((sim) => {
+          const linkBtn = el("button", {
+            type: "button",
+            className: "similar-link",
+            textContent: sim.incident_title,
+          });
+          linkBtn.addEventListener("click", () => selectReport(sim.report_id));
+
+          return el("div", { className: "similar-item" }, [
+            el("div", { className: "similar-item-top" }, [
+              linkBtn,
+              el("span", {
+                className: "badge badge-info",
+                textContent: `${Math.round(sim.similarity * 100)}% match`,
+              }),
+            ]),
+            el("div", { className: "history-item-meta" }, [
+              el("span", { className: "mono", textContent: sim.report_id }),
+              el("span", { textContent: sim.recommended_action.toUpperCase() }),
+              el("span", { textContent: formatTimestamp(sim.generated_at) }),
+            ]),
+            el("div", { className: "rca-detail", textContent: sim.root_cause_summary }),
+          ]);
+        })
+      );
+    } else {
+      similarEl.replaceChildren(
+        el("p", {
+          className: "empty-hint",
+          textContent: "No similar past incidents found in memory yet.",
+        })
+      );
+    }
+
+    // Populate source filter options
+    const sources = Array.from(new Set((report.evidence || []).map((e) => e.source))).sort();
+    const sourceSelect = $("#evidence-source-filter");
+    const prevSource = sourceSelect.value;
+    sourceSelect.replaceChildren(
+      el("option", { value: "all", textContent: "All sources" }),
+      ...sources.map((src) => el("option", { value: src, textContent: src }))
+    );
+    sourceSelect.value = sources.includes(prevSource) ? prevSource : "all";
+
+    renderEvidenceTable();
+  }
+
+  function renderEvidenceTable() {
+    const report = state.currentReport;
+    if (!report) return;
+    const evidence = report.evidence || [];
+    const sourceFilter = $("#evidence-source-filter").value;
+    const anomaliesOnly = $("#evidence-anomalies-only").checked;
+
+    const filtered = evidence.filter((e) => {
+      if (sourceFilter !== "all" && e.source !== sourceFilter) return false;
+      if (anomaliesOnly && !e.anomalous) return false;
+      return true;
+    });
+
+    const anomalousCount = evidence.filter((e) => e.anomalous).length;
+    $("#evidence-summary-count").textContent =
+      `Showing ${filtered.length} of ${evidence.length} findings (${anomalousCount} anomalous)`;
+
+    const tbody = $("#evidence-tbody");
+    if (!filtered.length) {
+      tbody.replaceChildren(
+        el("tr", {}, [
+          el("td", {
+            colspan: "5",
+            className: "empty-hint",
+            textContent: "No evidence matches the current filter.",
+          }),
+        ])
+      );
+      return;
+    }
+
+    const rows = filtered.map((item) => {
+      const statusBadge = item.anomalous
+        ? el("span", { className: "badge badge-critical" }, [
+            el("span", { "aria-hidden": "true", textContent: "⚠" }),
+            " Anomaly",
+          ])
+        : el("span", { className: "badge badge-ok" }, [
+            el("span", { "aria-hidden": "true", textContent: "✓" }),
+            " Normal",
+          ]);
+
+      const findingChildren = [
+        el("div", { className: "evidence-summary", textContent: item.summary }),
+      ];
+
+      const hasRaw = item.raw && Object.keys(item.raw).length > 0;
+      if (item.detail || hasRaw) {
+        const detailsChildren = [el("summary", { textContent: "Inspect details & raw payload" })];
+        if (item.detail) {
+          detailsChildren.push(el("p", { className: "evidence-detail-text", textContent: item.detail }));
+        }
+        if (hasRaw) {
+          detailsChildren.push(
+            el("pre", {
+              className: "evidence-raw-json",
+              textContent: JSON.stringify(item.raw, null, 2),
+            })
+          );
+        }
+        findingChildren.push(el("details", { className: "evidence-raw-details" }, detailsChildren));
+      }
+
+      return el(
+        "tr",
+        { className: item.anomalous ? "is-anomalous" : "" },
+        [
+          el("th", { scope: "row", className: "mono", textContent: item.source }),
+          el("td", { className: "mono", textContent: item.kind }),
+          el("td", {}, statusBadge),
+          el("td", {}, badgeForSeverity(item.severity)),
+          el("td", {}, findingChildren),
+        ]
+      );
+    });
+
+    tbody.replaceChildren(...rows);
+  }
+
+  // -------------------------------------------------------------------------
+  // Investigation Form & Presets
+  // -------------------------------------------------------------------------
+  function showFormFeedback(message, kind = "success") {
+    const box = $("#form-feedback");
+    box.hidden = false;
+    box.className = `form-feedback ${kind}`;
+    box.textContent = message;
+  }
+
+  function clearFormFeedback() {
+    const box = $("#form-feedback");
+    box.hidden = true;
+    box.textContent = "";
+  }
+
+  function createLabelRow() {
+    const row = el("div", { className: "label-pair" }, [
+      el("input", {
+        type: "text",
+        className: "label-key",
+        placeholder: "key (e.g. region)",
+        "aria-label": "Label key",
+        autocorrect: "off",
+        autocapitalize: "none",
+        spellcheck: "false",
+      }),
+      el("input", {
+        type: "text",
+        className: "label-val",
+        placeholder: "value (e.g. us-east-1)",
+        "aria-label": "Label value",
+        autocorrect: "off",
+        autocapitalize: "none",
+        spellcheck: "false",
+      }),
+      el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-xs remove-label-btn",
+        "aria-label": "Remove label row",
+        textContent: "✕",
+      }),
+    ]);
+    return row;
+  }
+
+  function collectLabels() {
+    const labels = {};
+    for (const row of document.querySelectorAll("#labels-list .label-pair")) {
+      const k = row.querySelector(".label-key")?.value.trim();
+      const v = row.querySelector(".label-val")?.value.trim();
+      if (k && v) labels[k] = v;
+    }
+    return labels;
+  }
+
+  function initInvestigationForm() {
+    const form = $("#investigate-form");
+    const validator = initFormAccessibility(form);
+
+    // Quick preset chips in Console
+    document.querySelectorAll(".console-preset-btn").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        applyPresetToForm(chip);
+        $("#incident-title").focus();
+      });
+    });
+
+    // Dynamic labels
+    $("#add-label-btn").addEventListener("click", () => {
+      $("#labels-list").append(createLabelRow());
+    });
+
+    $("#labels-list").addEventListener("click", (e) => {
+      const removeBtn = e.target.closest(".remove-label-btn");
+      if (!removeBtn) return;
+      const rows = document.querySelectorAll("#labels-list .label-pair");
+      const row = removeBtn.closest(".label-pair");
+      if (rows.length > 1) {
+        row.remove();
+      } else {
+        row.querySelector(".label-key").value = "";
+        row.querySelector(".label-val").value = "";
+      }
+    });
+
+    form.addEventListener("reset", () => {
+      clearFormFeedback();
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      clearFormFeedback();
+
+      if (!validator.validateAll()) return;
+
+      const submitBtn = $("#investigate-submit");
+      const submitLabel = $("#investigate-submit-label");
+      const spinner = submitBtn.querySelector(".btn-spinner");
+
+      submitBtn.disabled = true;
+      spinner.hidden = false;
+      submitLabel.textContent = "Investigating…";
+
+      try {
+        const fd = new FormData(form);
+        const payload = {
+          title: String(fd.get("title") || "").trim(),
+          description: String(fd.get("description") || "").trim(),
+          severity: String(fd.get("severity") || "high"),
+          service: String(fd.get("service") || "").trim() || null,
+          namespace: String(fd.get("namespace") || "").trim() || null,
+          labels: collectLabels(),
+        };
+
+        const report = await apiFetch("/investigate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+
+        renderReport(report);
+        await loadReports(0);
+        showFormFeedback(`Investigation complete (${report.id}).`, "success");
+      } catch (err) {
+        showFormFeedback(`Investigation failed: ${err.message}`, "error");
+      } finally {
+        submitBtn.disabled = false;
+        spinner.hidden = true;
+        submitLabel.textContent = "Run Investigation";
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Approval Modal (<dialog>)
+  // -------------------------------------------------------------------------
+  function initApprovalDialog() {
+    const dialog = $("#approval-dialog");
+    const form = $("#approval-form");
+    const errBox = $("#approval-error");
+
+    $("#open-approval-btn").addEventListener("click", () => {
+      const report = state.currentReport;
+      if (!report) return;
+      $("#approval-target-id").textContent = report.id;
+      $("#approval-proposed-box").replaceChildren(
+        el("strong", {
+          textContent: `Action: ${report.root_cause.recommended_action.toUpperCase()}`,
+        }),
+        el("div", {
+          textContent: report.root_cause.recommendation_detail || report.root_cause.summary,
+        })
+      );
+      errBox.hidden = true;
+      errBox.textContent = "";
+      const approveRadio = form.querySelector('input[name="decision"][value="approve"]');
+      if (approveRadio) approveRadio.checked = true;
+      $("#approval-note").value = "";
+      dialog.showModal();
+    });
+
+    $("#approval-cancel-btn").addEventListener("click", () => dialog.close("cancel"));
+    $("#approval-close-x").addEventListener("click", () => dialog.close("cancel"));
+
+    dialog.addEventListener("close", () => {
+      dialog.returnValue = "";
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const report = state.currentReport;
+      if (!report) return;
+
+      const decision = form.querySelector('input[name="decision"]:checked')?.value === "approve";
+      const note = $("#approval-note").value.trim();
+      const submitBtn = $("#approval-submit-btn");
+      submitBtn.disabled = true;
+      errBox.hidden = true;
+
+      try {
+        const updated = await apiFetch(`/reports/${encodeURIComponent(report.id)}/approval`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ approved: decision, note }),
+        });
+        dialog.close("submitted");
+        renderReport(updated);
+        await loadReports(state.reportsPage.offset);
+      } catch (err) {
+        errBox.hidden = false;
+        errBox.textContent = `Could not record decision: ${err.message}`;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Markdown & Raw JSON Preview Modal (<dialog>)
+  // -------------------------------------------------------------------------
+  function initPreviewDialog() {
+    const dialog = $("#preview-dialog");
+    const copyBtn = $("#preview-copy-btn");
+
+    const openPreview = async (mode) => {
+      const report = state.currentReport;
+      if (!report) return;
+      state.previewMode = mode;
+
+      if (mode === "markdown") {
+        $("#preview-dialog-title").textContent = `Markdown Report — ${report.id}`;
+        state.previewFilename = `${report.id}.md`;
+        try {
+          state.previewContent = await apiFetch(`/reports/${encodeURIComponent(report.id)}/markdown`);
+        } catch (err) {
+          state.previewContent = `Failed to load Markdown: ${err.message}`;
+        }
+      } else {
+        $("#preview-dialog-title").textContent = `Raw JSON — ${report.id}`;
+        state.previewFilename = `${report.id}.json`;
+        state.previewContent = JSON.stringify(report, null, 2);
+      }
+
+      $("#preview-code").textContent = state.previewContent;
+      copyBtn.textContent = "Copy";
+      dialog.showModal();
+    };
+
+    $("#view-markdown-btn").addEventListener("click", () => openPreview("markdown"));
+    $("#view-json-btn").addEventListener("click", () => openPreview("json"));
+    $("#preview-close-btn").addEventListener("click", () => dialog.close("close"));
+
+    dialog.addEventListener("close", () => {
+      dialog.returnValue = "";
+    });
+
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(state.previewContent);
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, 1600);
+      } catch (_) {
+        copyBtn.textContent = "Copy failed";
+      }
+    });
+
+    $("#preview-download-btn").addEventListener("click", () => {
+      const mime = state.previewMode === "markdown" ? "text/markdown;charset=utf-8" : "application/json;charset=utf-8";
+      const blob = new Blob([state.previewContent], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = el("a", { href: url, download: state.previewFilename });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // History & Evidence Event Wiring
+  // -------------------------------------------------------------------------
+  function initFiltersAndHistory() {
+    $("#refresh-reports-btn").addEventListener("click", () => loadReports(state.reportsPage.offset));
+    $("#history-filter").addEventListener("input", renderHistoryList);
+    $("#history-prev").addEventListener("click", () => {
+      const nextOffset = Math.max(0, state.reportsPage.offset - state.reportsPage.limit);
+      loadReports(nextOffset);
+    });
+    $("#history-next").addEventListener("click", () => {
+      const nextOffset = state.reportsPage.offset + state.reportsPage.limit;
+      if (nextOffset < state.reportsPage.total) loadReports(nextOffset);
+    });
+
+    $("#evidence-source-filter").addEventListener("change", renderEvidenceTable);
+    $("#evidence-anomalies-only").addEventListener("change", renderEvidenceTable);
+  }
+
+  function initHomeAndNav() {
+    $("#brand-home-link").addEventListener("click", (e) => {
+      e.preventDefault();
+      setView("home");
+    });
+    $("#nav-home").addEventListener("click", (e) => {
+      e.preventDefault();
+      setView("home");
+    });
+    $("#nav-console").addEventListener("click", (e) => {
+      e.preventDefault();
+      setView("console");
+    });
+
+    $("#home-launch-console").addEventListener("click", () => {
+      setView("console");
+      $("#incident-title").focus();
+    });
+    $("#home-view-all-btn").addEventListener("click", () => {
+      setView("console");
+    });
+
+    document.querySelectorAll(".home-scenario-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyPresetToForm(btn);
+        setView("console");
+        $("#incident-title").focus();
+      });
+    });
+
+    $("#home-run-sample").addEventListener("click", async () => {
+      const btn = $("#home-run-sample");
+      const label = $("#home-sample-label");
+      const spinner = btn.querySelector(".btn-spinner");
+      btn.disabled = true;
+      spinner.hidden = false;
+      label.textContent = "Investigating…";
+      try {
+        const report = await apiFetch("/investigate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Production API latency increased to 8 seconds",
+            description: "p99 checkout latency jumped from 180ms to 8.1s right after the latest release.",
+            severity: "critical",
+            service: "api",
+            namespace: "production",
+          }),
+        });
+        setView("console");
+        renderReport(report);
+        await loadReports(0);
+      } catch (err) {
+        setView("console");
+        showFormFeedback(`Sample investigation failed: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        spinner.hidden = true;
+        label.textContent = "Run Sample Latency Investigation";
+      }
+    });
+
+    window.addEventListener("popstate", () => {
+      const view = window.location.pathname.startsWith("/ui") ? "console" : "home";
+      setView(view, { push: false });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Boot
+  // -------------------------------------------------------------------------
+  document.addEventListener("DOMContentLoaded", () => {
+    setView(state.view, { push: false });
+    initThemeToggle();
+    initDialogLightDismissFallback();
+    initHomeAndNav();
+    initInvestigationForm();
+    initApprovalDialog();
+    initPreviewDialog();
+    initFiltersAndHistory();
+    loadHealth();
+    loadReports(0);
+  });
+})();
