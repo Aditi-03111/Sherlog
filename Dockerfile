@@ -4,17 +4,18 @@ FROM python:3.14-slim AS base
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PYTHONPATH=/app/src
+    PYTHONPATH=/app/backend/src
 
 WORKDIR /app
 
 # System deps needed by psycopg2-binary at runtime are already bundled;
 # keep the image slim.
-COPY requirements.txt ./
+COPY backend/requirements.txt ./
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY pyproject.toml ./
-COPY src ./src
+COPY backend ./backend
+COPY frontend ./frontend
 
 # Run as a non-root user.
 RUN useradd --create-home --uid 10001 appuser \

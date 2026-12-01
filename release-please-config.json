@@ -6,7 +6,7 @@
       "extra-files": [
         {
           "type": "generic",
-          "path": "src/incident_agent/__init__.py"
+          "path": "backend/src/incident_agent/__init__.py"
         }
       ]
     }

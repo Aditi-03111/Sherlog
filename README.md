@@ -224,16 +224,26 @@ pytest -q
 ### Project layout
 
 ```
-src/incident_agent/
-├── config.py          # env-driven settings (mock-mode fallbacks)
-├── models/            # Incident, Evidence, RootCause, Report schemas
-├── llm/               # pluggable providers (gemini/openai/anthropic/mock) + factory
-├── collectors/        # prometheus, loki, kubernetes, github, jenkins (+ mock data)
-├── agent/             # planner, reasoning, LangGraph graph (+ pure-python fallback)
-├── api/               # FastAPI routes
-├── store.py           # in-memory / redis report store
-├── main.py            # FastAPI app
-└── cli.py             # command-line entrypoint
+frontend/
+├── home.html          # Terminal-style landing page (served at /)
+├── index.html         # Incident Console UI (served at /ui)
+├── styles.css         # Console styles & theme tokens
+└── app.js             # Console API client & modal/table logic
+
+backend/
+├── requirements.txt
+├── requirements-dev.txt
+├── tests/             # pytest suite
+└── src/incident_agent/
+    ├── config.py      # env-driven settings (mock-mode fallbacks)
+    ├── models/        # Incident, Evidence, RootCause, Report schemas
+    ├── llm/           # pluggable providers (gemini/openai/anthropic/mock) + factory
+    ├── collectors/    # prometheus, loki, kubernetes, github, jenkins (+ mock data)
+    ├── agent/         # planner, reasoning, LangGraph graph (+ pure-python fallback)
+    ├── api/           # FastAPI routes
+    ├── store.py       # in-memory / redis report store
+    ├── main.py        # FastAPI app & static/frontend serving
+    └── cli.py         # command-line entrypoint
 ```
 
 ---

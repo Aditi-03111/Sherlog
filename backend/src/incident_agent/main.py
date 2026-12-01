@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -12,7 +13,23 @@ from . import __version__
 from .api import router
 from .config import get_settings
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+def _resolve_frontend_dir() -> Path:
+    env_dir = os.environ.get("VERONICA_FRONTEND_DIR")
+    if env_dir:
+        return Path(env_dir)
+    candidates = [
+        Path(__file__).resolve().parents[3] / "frontend",
+        Path.cwd() / "frontend",
+        Path(__file__).resolve().parent / "frontend",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
+
+
+FRONTEND_DIR = _resolve_frontend_dir()
 
 
 def create_app() -> FastAPI:
@@ -28,22 +45,24 @@ def create_app() -> FastAPI:
         ),
     )
     app.include_router(router)
-    if STATIC_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    frontend_dir = _resolve_frontend_dir()
+    if frontend_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=frontend_dir), name="static")
 
     @app.get("/ui", include_in_schema=False)
     def ui() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(_resolve_frontend_dir() / "index.html")
 
     @app.get("/", tags=["system"], response_model=None)
     def root(request: Request) -> FileResponse | JSONResponse:
         accept = request.headers.get("accept", "")
+        fdir = _resolve_frontend_dir()
         if "text/html" in accept:
-            home_file = STATIC_DIR / "home.html"
+            home_file = fdir / "home.html"
             if home_file.is_file():
                 return FileResponse(home_file)
-            if (STATIC_DIR / "index.html").is_file():
-                return FileResponse(STATIC_DIR / "index.html")
+            if (fdir / "index.html").is_file():
+                return FileResponse(fdir / "index.html")
         return JSONResponse(
             {
                 "name": settings.app_name,

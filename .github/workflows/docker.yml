@@ -6,18 +6,18 @@ on:
     paths:
       - "Dockerfile"
       - "docker-compose.yml"
-      - "requirements.txt"
+      - "backend/**"
+      - "frontend/**"
       - "pyproject.toml"
-      - "src/**"
       - ".github/workflows/docker.yml"
   pull_request:
     branches: [master]
     paths:
       - "Dockerfile"
       - "docker-compose.yml"
-      - "requirements.txt"
+      - "backend/**"
+      - "frontend/**"
       - "pyproject.toml"
-      - "src/**"
       - ".github/workflows/docker.yml"
   workflow_dispatch:
 
