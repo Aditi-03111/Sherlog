@@ -38,8 +38,12 @@ def create_app() -> FastAPI:
     @app.get("/", tags=["system"], response_model=None)
     def root(request: Request) -> FileResponse | JSONResponse:
         accept = request.headers.get("accept", "")
-        if "text/html" in accept and (STATIC_DIR / "index.html").is_file():
-            return FileResponse(STATIC_DIR / "index.html")
+        if "text/html" in accept:
+            home_file = STATIC_DIR / "home.html"
+            if home_file.is_file():
+                return FileResponse(home_file)
+            if (STATIC_DIR / "index.html").is_file():
+                return FileResponse(STATIC_DIR / "index.html")
         return JSONResponse(
             {
                 "name": settings.app_name,

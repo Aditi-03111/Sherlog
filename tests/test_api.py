@@ -132,13 +132,14 @@ def test_ui_and_static_assets(client):
     assert ui.status_code == 200
     assert "text/html" in ui.headers["content-type"]
     assert "veronica_protocol" in ui.text
-    assert 'id="home-view"' in ui.text
     assert 'id="console-view"' in ui.text
 
     browser_root = client.get("/", headers={"Accept": "text/html,application/xhtml+xml"})
     assert browser_root.status_code == 200
     assert "text/html" in browser_root.headers["content-type"]
-    assert "How the Investigation Pipeline Works" in browser_root.text
+    assert "veronica_protocol" in browser_root.text
+    assert 'id="cv"' in browser_root.text
+    assert "Investigate incidents from the" in browser_root.text
 
     css = client.get("/static/styles.css")
     assert css.status_code == 200

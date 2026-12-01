@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>veronica_protocol — Investigate incidents from the terminal</title>
+<meta name="description" content="veronica_protocol — automated DevOps incident investigation from your terminal and web console.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#050805;--panel:#0a0f0a;--fg:#cfe6cf;--mut:#6a7b6a;--dim:#3a463a;--ac:#6dff8a;--acd:rgba(109,255,138,.22);--on:#04140a;--mono:'JetBrains Mono',ui-monospace,Menlo,monospace;--sans:'Inter',system-ui,sans-serif}
+[data-t=amber]{--ac:#ffa53d;--acd:rgba(255,165,61,.22);--fg:#f0dcc0;--mut:#80705a;--bg:#080604;--panel:#100c07;--on:#1a0e00}
+[data-t=ice]{--ac:#5cc3ff;--acd:rgba(92,195,255,.22);--fg:#d3e8f5;--mut:#60727f;--bg:#04070a;--panel:#080e14;--on:#001320}
+[data-t=magenta]{--ac:#ff3fb4;--acd:rgba(255,63,180,.22);--fg:#f3d3e6;--mut:#7f6070;--bg:#08040a;--panel:#10080f;--on:#1a0012}
+[data-t=mono]{--ac:#f2f2f2;--acd:rgba(255,255,255,.2);--fg:#e4e4e4;--mut:#767676;--bg:#050505;--panel:#0b0b0b;--on:#050505}
+[data-t=paper]{--ac:#1d2b1d;--acd:rgba(29,43,29,.25);--fg:#1c2418;--mut:#707868;--bg:#ecebe3;--panel:#e4e3da;--on:#ecebe3;--dim:#b9b8ac}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--fg);font-family:var(--mono);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:99;background:repeating-linear-gradient(0deg,rgba(0,0,0,.22) 0 1px,transparent 1px 3px)}
+[data-t=paper] body:after,[data-t=paper]:after{opacity:.15}
+a{color:inherit;text-decoration:none}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.w{max-width:1280px;margin:0 auto;padding:0 32px}
+nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--acd)}
+nav .w{display:flex;align-items:center;height:58px;gap:28px;font-size:14px}
+.logo{font-weight:700;color:var(--fg);white-space:nowrap}.logo b{color:var(--ac)}
+nav .l a{color:var(--mut);margin-right:22px}nav .l a:hover{color:var(--ac)}
+.gs{margin-left:auto;border:1px solid var(--ac);color:var(--ac);padding:10px 16px;font-size:13px;white-space:nowrap}
+.gs:hover{background:var(--ac);color:var(--on)}
+.g{display:grid;grid-template-columns:.85fr 1.15fr;gap:44px}
+.hero{padding:112px 0 64px;align-items:end}
+.badge{display:inline-block;border:1px solid var(--acd);padding:8px 12px;font-size:12px;letter-spacing:.12em;color:var(--mut);margin-bottom:34px}
+.badge:before{content:"";display:inline-block;width:6px;height:6px;background:var(--ac);margin-right:8px;vertical-align:1px}
+h1,h2{font-weight:500;line-height:1.02;letter-spacing:-.01em}
+h1{font-size:clamp(44px,6vw,74px)}h1 em{font-style:normal;color:var(--ac)}
+h2{font-size:clamp(34px,4.4vw,54px)}
+.sub{font-family:var(--sans);color:var(--mut);font-size:17px;line-height:1.65;max-width:450px;margin:34px 0}
+.btns{display:flex;gap:14px;flex-wrap:wrap}
+.cmd{display:inline-flex;align-items:center;gap:14px;background:var(--ac);color:var(--on);padding:0 24px;height:54px;font:500 14px var(--mono);cursor:pointer;border:0;background-image:repeating-linear-gradient(0deg,rgba(0,0,0,.12) 0 1px,transparent 1px 3px)}
+.cmd i{font-style:normal;border-left:1px solid rgba(0,0,0,.3);padding-left:14px;font-size:12px;letter-spacing:.08em}
+.out{display:inline-flex;align-items:center;border:1px solid var(--dim);padding:0 24px;height:54px;font-size:14px;color:var(--fg)}
+.out:hover{border-color:var(--ac);color:var(--ac)}
+.pn{border:1px solid var(--acd);background:linear-gradient(var(--acd) 1px,transparent 1px) 0 0/100% 40px,var(--panel);background-blend-mode:normal}
+.ph,.pf{display:flex;justify-content:space-between;align-items:center;padding:0 14px;height:42px;font-size:12px;letter-spacing:.1em;color:var(--mut)}
+.ph{border-bottom:1px solid var(--acd)}.pf{border-top:1px solid var(--acd)}
+.tabs button{all:unset;display:inline-block;padding:5px 11px;cursor:pointer;margin-left:6px;font:inherit;color:inherit}
+.tabs .on{background:var(--ac);color:var(--on);font-weight:700}
+.pf button{all:unset;cursor:pointer;margin-right:20px;letter-spacing:.05em;font:inherit;color:inherit}.pf .on{color:var(--ac)}
+#cv{display:block;width:100%;height:440px;cursor:crosshair}
+hr{border:0;border-top:1px dashed var(--ac);opacity:.35}
+.sec{padding:128px 0 96px}
+.lab{font-size:12px;letter-spacing:.14em;color:var(--mut);margin-bottom:22px}
+.p2{font-family:var(--sans);color:var(--mut);font-size:17px;line-height:1.65;max-width:420px;margin-top:30px}
+.term{border:1px solid var(--acd);background:var(--panel);font-size:14px;line-height:1.75}
+.term .th{display:flex;align-items:center;gap:7px;padding:0 16px;height:44px;border-bottom:1px solid var(--acd);color:var(--mut);font-size:12px}
+.term .th s{width:11px;height:11px;background:var(--dim);display:block}.term .th span{margin-left:12px}
+.term pre{font:inherit;padding:26px 22px 40px;white-space:pre-wrap;color:var(--fg)}
+.term .a{color:var(--ac)}.term .m{color:var(--mut)}
+.blk{background:var(--fg);opacity:.85;color:transparent}
+.cur{display:inline-block;width:9px;height:17px;background:var(--ac);vertical-align:-3px;animation:b 1s steps(1) infinite}@keyframes b{50%{opacity:0}}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);margin-top:72px;border:1px solid var(--acd)}
+.cell{padding:28px 28px 34px;border-right:1px dashed var(--acd);border-bottom:1px dashed var(--acd)}
+.cell:nth-child(3n){border-right:0}.cell:nth-child(n+4){border-bottom:0}
+.pv{height:98px;border:1px solid var(--acd);display:flex;align-items:center;padding:0 18px;font-size:13px;overflow:hidden;margin-bottom:26px}
+.cell small{display:block;font-size:12px;color:var(--mut);margin-bottom:12px}
+.cell h3{font-weight:500;font-size:20px;margin-bottom:12px}
+.cell p{font-family:var(--sans);color:var(--mut);font-size:15px;line-height:1.7}
+.bars{display:flex;align-items:flex-end;height:20px;gap:1px}.bars i{width:5px;background:var(--ac);display:block}
+.dots{display:flex;gap:3px}.dots i{width:7px;height:7px;border:1px solid var(--dim);display:block}.dots i.on{background:var(--ac);border-color:var(--ac)}
+.bin{font-size:13px;color:var(--ac);white-space:pre;line-height:1.6;letter-spacing:.3em}
+.ship{padding:110px 0 30px}#ship{display:block;width:100%}
+.cl{border-top:1px solid var(--acd)}
+.cl a,.cl div.row{display:grid;grid-template-columns:148px 1fr 80px;gap:12px;padding:17px 0;border-bottom:1px solid var(--acd);font-size:14px;line-height:1.55;align-items:baseline}
+.cl a:hover b,.cl a:hover em{color:var(--ac)}
+.cl b{color:var(--ac);font-weight:400}.cl span{color:var(--mut);text-align:right}
+.pr{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin-top:100px}
+.card{position:relative;border:1px solid var(--acd);padding:30px 28px 28px;display:flex;flex-direction:column}
+.card.pro{border-color:var(--ac);background:var(--panel)}
+.tag{position:absolute;top:-11px;left:24px;background:var(--ac);color:var(--on);font-size:11px;letter-spacing:.1em;padding:3px 8px;font-weight:700}
+.card .n{font-size:14px;color:var(--mut);display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.card .n:before{content:"";width:10px;height:8px;border-top:1px solid var(--mut);border-left:1px solid var(--mut)}
+.card .n:after{content:"";width:76px;border-top:1px solid var(--mut)}
+.card .pz{font-size:48px;font-weight:700;line-height:1.15}
+.card .u{color:var(--mut);font-size:15px;margin-bottom:34px}
+.card ul{list-style:none;font-size:15px;line-height:2.1;margin-bottom:32px;flex:1}
+.card li:before{content:"+ ";color:var(--ac)}
+.card a{display:block;text-align:center;border:1px solid var(--dim);padding:15px;font-size:14px;color:var(--fg)}
+.card a:hover{border-color:var(--ac);color:var(--ac)}
+.card.pro a{background:var(--ac);color:var(--on);border-color:var(--ac)}
+.card.pro a:hover{opacity:.9;color:var(--on)}
+.cta{margin-top:96px;border-top:1px solid var(--acd);background:radial-gradient(var(--acd) .7px,transparent 1px) 0 0/4px 4px;text-align:center;padding:112px 20px 110px}
+.cta h2{max-width:780px;margin:0 auto;font-size:clamp(32px,4.6vw,58px)}
+.cta p{font-family:var(--sans);color:var(--mut);font-size:17px;line-height:1.7;max-width:440px;margin:26px auto 40px}
+footer{border-top:1px solid var(--acd);background:radial-gradient(var(--acd) .7px,transparent 1px) 0 0/4px 4px}
+footer .w{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap;padding-top:56px;padding-bottom:110px;font-size:12px;color:var(--mut)}
+footer pre{font:10px/1.15 var(--mono);color:var(--ac)}
+#th{position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:100;display:flex;gap:2px;align-items:center;background:var(--bg);border:1px solid var(--acd);padding:6px 8px;font-size:12px;color:var(--mut);white-space:nowrap;max-width:96vw;overflow-x:auto}
+#th span.l{margin:0 8px 0 4px;letter-spacing:.06em}
+#th button{all:unset;cursor:pointer;display:flex;align-items:center;gap:7px;padding:6px 10px;color:var(--mut)}
+#th button.on{background:var(--acd);color:var(--fg)}
+#th button i{width:10px;height:10px;display:block}
+@media(max-width:900px){.g,.pr,.grid{grid-template-columns:1fr}.cell{border-right:0!important;border-bottom:1px dashed var(--acd)!important}nav .l{display:none}.hero{padding-top:64px}}
+</style>
+</head>
+<body data-x>
+<nav>
+  <div class="w">
+    <a class="logo" href="/"><b>&gt;_</b> veronica_protocol</a>
+    <div class="l">
+      <a href="/ui">[console]</a>
+      <a href="#platform">[collectors]</a>
+      <a href="#modes">[modes]</a>
+      <a href="/docs" target="_blank" rel="noopener">[api docs]</a>
+    </div>
+    <a class="gs" href="/ui">open console</a>
+  </div>
+</nav>
+
+<section class="w g hero">
+ <div>
+  <div class="badge" id="status-badge">AGENT ONLINE — CHECKING MODE</div>
+  <h1>Investigate incidents from the <em>terminal.</em></h1>
+  <p class="sub">veronica_protocol collects Prometheus metrics, Loki logs, Kubernetes events, GitHub commits and Jenkins builds — then surfaces a probable root cause before you open Grafana.</p>
+  <div class="btns">
+    <button type="button" class="cmd" data-copy="veronica_protocol --serve">$ veronica_protocol --serve <i>COPY</i></button>
+    <a class="out" href="/ui">[ launch console ]</a>
+  </div>
+ </div>
+ <div class="pn">
+  <div class="ph"><span>RENDER://<span id="fn">TORUS</span>.TXT</span><div class="tabs"><button type="button" class="on" data-m="ascii">ascii</button><button type="button" data-m="dither">dither</button></div></div>
+  <canvas id="cv"></canvas>
+  <div class="pf"><div id="sh"><button type="button" class="on">[torus]</button><button type="button">blob</button><button type="button">cube</button><button type="button">knot</button></div><span style="margin:0">MOVE YOUR MOUSE ↻</span></div>
+ </div>
+</section>
+<hr>
+
+<section class="w sec g">
+ <div>
+  <div class="lab">// 01 — WORKFLOW</div>
+  <h2>One alert in. Full root cause out.</h2>
+  <p class="p2">Point veronica_protocol at an incident via CLI, FastAPI or the web console. It gathers evidence across your stack, ranks contributing factors and waits for human approval before anything runs.</p>
+ </div>
+ <div class="term" style="align-self:center">
+  <div class="th"><s></s><s></s><s></s><span>~/veronica_protocol — zsh</span></div>
+<pre><span class="a">❯</span> veronica_protocol "Production API latency increased to 8 seconds" --service api --severity critical
+<span class="a">✓</span> collectors: prometheus · alertmanager · loki · kubernetes · github · jenkins
+<span class="a">✓</span> anomalies: p99=8.1s (45x baseline) · db connection timeout errors
+<span class="a">✓</span> deploy: commit a1b2c3d shipped 8m ago
+<span class="a">●</span> <span class="a">root cause [90% confidence]: recent deployment introduced DB pool regression</span>
+<span class="a">❯</span> recommendation: ROLLBACK (low risk)
+<span class="m">Human approval required — nothing was executed.</span>
+<span class="a">❯</span> <span class="cur"></span></pre>
+ </div>
+</section>
+
+<section class="w" id="platform" style="padding-top:24px">
+ <div class="lab">// 02 — COLLECTORS &amp; ENGINE</div>
+ <h2 style="max-width:780px">Everything your incident response needs. Nothing it doesn't.</h2>
+ <div class="grid">
+  <div class="cell"><div class="pv"><span id="sc"></span></div><small>01</small><h3>Kubernetes telemetry</h3><p>Inspects pod restarts, OOMKills, readiness probe latency and cluster warning events across namespaces.</p></div>
+  <div class="cell"><div class="pv"><div class="bars" id="bars"></div></div><small>02</small><h3>Prometheus &amp; Alertmanager</h3><p>Pulls p99 latency, CPU and memory saturation alongside active firing alerts for the affected service.</p></div>
+  <div class="cell"><div class="pv"><div class="dots" id="dots"></div></div><small>03</small><h3>Loki &amp; CI/CD signals</h3><p>Correlates error log spikes with recent GitHub commits, deployments and Jenkins pipeline status.</p></div>
+  <div class="cell"><div class="pv"><span id="key"></span></div><small>04</small><h3>Pluggable LLM reasoning</h3><p>Bring your own key for Gemini, OpenAI or Anthropic — or stay offline with the rule-based mock engine.</p></div>
+  <div class="cell"><div class="pv"><div class="bin" id="bin"></div></div><small>05</small><h3>Incident memory</h3><p>Matches incoming alerts against previously investigated reports to surface recurring failure patterns.</p></div>
+  <div class="cell"><div class="pv"><span>HUMAN GATE &nbsp;<span style="color:var(--ac)">0 AUTO-EXEC</span></span></div><small>06</small><h3>Approval before action</h3><p>Every rollback, restart or scale recommendation is logged with an explicit approve/reject audit note.</p></div>
+ </div>
+</section>
+
+<div class="w ship"><canvas id="ship"></canvas></div>
+
+<section class="w sec g" style="padding-top:60px">
+ <div>
+  <div class="lab">// 03 — LIVE REPORTS &amp; PIPELINE</div>
+  <h2>Triage, recorded.</h2>
+  <p class="p2">Recent investigations from this running server appear here automatically. Click any report to inspect evidence and record approval in the console.</p>
+ </div>
+ <div class="cl" id="recent-reports-list">
+  <div class="row"><b>01 · INTAKE</b><em style="font-style:normal">Incident title, severity, service, namespace &amp; labels</em><span>ready</span></div>
+  <div class="row"><b>02 · PLANNER</b><em style="font-style:normal">Checks incident memory and selects telemetry collectors</em><span>ready</span></div>
+  <div class="row"><b>03 · EVIDENCE</b><em style="font-style:normal">Prometheus, Alertmanager, Loki, Kubernetes, GitHub, Jenkins</em><span>ready</span></div>
+  <div class="row"><b>04 · REASONING</b><em style="font-style:normal">Confidence score, contributing factors &amp; risk assessment</em><span>ready</span></div>
+  <div class="row"><b>05 · APPROVAL</b><em style="font-style:normal">Human-in-the-loop sign-off + Markdown/JSON export</em><span>gate</span></div>
+ </div>
+</section>
+
+<section class="w" id="modes" style="padding-top:40px">
+ <div class="lab">// 04 — MODES &amp; DEPLOYMENT</div>
+ <h2 id="scr" data-t="Offline mock or full production stack.">Offline mock or full production stack.</h2>
+ <div class="pr">
+  <div class="card"><div class="n">offline mock</div><div class="pz">0 key</div><div class="u">zero infrastructure</div><ul><li>synthetic telemetry collectors</li><li>offline rule-based reasoning</li><li>full CLI + FastAPI + web UI</li></ul><a href="/ui">[ try in console ]</a></div>
+  <div class="card pro"><span class="tag">RECOMMENDED</span><div class="n">live stack</div><div class="pz">BYOK</div><div class="u">gemini · openai · anthropic</div><ul><li>real Prometheus, Loki &amp; K8s</li><li>GitHub &amp; Jenkins correlation</li><li>Redis + PostgreSQL storage</li><li>human approval audit trail</li></ul><a href="/ui">[ open console ]</a></div>
+  <div class="card"><div class="n">api + docker</div><div class="pz">:8000</div><div class="u">docker compose up</div><ul><li>POST /investigate</li><li>GET /reports/{id}/markdown</li><li>POST /reports/{id}/approval</li><li>OpenAPI interactive docs</li></ul><a href="/docs" target="_blank" rel="noopener">[ open api docs ]</a></div>
+ </div>
+</section>
+
+<section class="cta" id="cta">
+  <h2 data-t="Your next root cause is one command away.">Your next root cause is one command away.</h2>
+  <p>Runs offline in mock mode out of the box, or connect your cluster and LLM key in .env.</p>
+  <div class="btns" style="justify-content:center">
+    <button type="button" class="cmd" data-copy="veronica_protocol &quot;Production API latency increased to 8 seconds&quot; --service api --severity critical">$ veronica_protocol "API latency" <i>COPY</i></button>
+    <a class="out" href="/ui">[ open web console ]</a>
+  </div>
+</section>
+
+<footer>
+  <div class="w">
+    <pre>__     _______ ____   ___  _   _ ___ ____    _
+\ \   / / ____|  _ \ / _ \| \ | |_ _/ ___|  / \
+ \ \ / /|  _| | |_) | | | |  \| || | |     / _ \
+  \ V / | |___|  _ &lt;| |_| | |\  || | |___ / ___ \
+   \_/  |_____|_| \_\\___/|_| \_|___\____/_/   \_\  PROTOCOL</pre>
+    <span>veronica_protocol — automated incident investigation · human approval required</span>
+  </div>
+</footer>
+
+<div id="th"><span class="l">THEME:</span>
+<button type="button" class="on" data-t="phosphor"><i style="background:#6dff8a"></i>Phosphor</button><button type="button" data-t="amber"><i style="background:#ffa53d"></i>Amber</button><button type="button" data-t="ice"><i style="background:#5cc3ff"></i>Ice</button><button type="button" data-t="magenta"><i style="background:#ff3fb4"></i>Magenta</button><button type="button" data-t="mono"><i style="background:#f2f2f2"></i>Mono</button><button type="button" data-t="paper"><i style="border:1px solid #888"></i>Paper</button></div>
+
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+/* themes */
+$$('#th button').forEach(b=>b.onclick=()=>{$$('#th button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+ const t=b.dataset.t;t==='phosphor'?document.documentElement.removeAttribute('data-t'):document.documentElement.dataset.t=t;drawShip()});
+/* copy */
+$$('[data-copy]').forEach(b=>b.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(b.dataset.copy);const i=b.querySelector('i');i.textContent='COPIED';setTimeout(()=>i.textContent='COPY',1200)});
+/* ---------- live /health + /reports hydration ---------- */
+fetch('/health').then(r=>r.ok?r.json():null).then(d=>{
+  const badge=$('#status-badge');
+  if(!d){badge.textContent='AGENT OFFLINE — CHECK SERVER';return}
+  badge.textContent=(d.mock_mode?'MOCK MODE':'LIVE MODE')+' · PROVIDER: '+String(d.llm_provider||'mock').toUpperCase();
+}).catch(()=>{const b=$('#status-badge');if(b)b.textContent='AGENT READY'});
+
+fetch('/reports?limit=5').then(r=>r.ok?r.json():null).then(d=>{
+  if(!d||!d.items||!d.items.length)return;
+  const list=$('#recent-reports-list');
+  list.replaceChildren(...d.items.map(item=>{
+    const a=document.createElement('a');
+    a.href='/ui?report='+encodeURIComponent(item.id);
+    const b=document.createElement('b');
+    b.textContent=item.id;
+    const em=document.createElement('em');
+    em.style.fontStyle='normal';
+    em.textContent=item.incident_title+' ('+item.recommended_action.toUpperCase()+')';
+    const sp=document.createElement('span');
+    sp.textContent=Math.round(item.confidence*100)+'%';
+    a.append(b,em,sp);
+    return a;
+  }));
+}).catch(()=>{});
+/* ---------- 3D ascii / dither ---------- */
+const cv=$('#cv'),cx=cv.getContext('2d');let mode='ascii',shape='torus',mx=0,my=0,tx=0,ty=0,W,H,dpr=devicePixelRatio||1;
+const P={};
+P.torus=()=>{const a=[];for(let u=0;u<6.283;u+=.05)for(let v=0;v<6.283;v+=.07){const cu=Math.cos(u),su=Math.sin(u),cv_=Math.cos(v),sv=Math.sin(v);a.push([(1.5+.6*cv_)*cu,(1.5+.6*cv_)*su,.6*sv,cv_*cu,cv_*su,sv])}return a};
+P.blob=()=>{const a=[];for(let t=0;t<3.1416;t+=.03)for(let p=0;p<6.283;p+=.04){const x=Math.sin(t)*Math.cos(p),y=Math.sin(t)*Math.sin(p),z=Math.cos(t),r=1.7+.35*Math.sin(3*x+1)*Math.cos(2*y)+.25*Math.sin(4*z);a.push([x*r,y*r,z*r,x,y,z])}return a};
+P.cube=()=>{const a=[],s=1.5;for(let i=-s;i<=s;i+=.06)for(let j=-s;j<=s;j+=.06){a.push([i,j,s,0,0,1],[i,j,-s,0,0,-1],[i,s,j,0,1,0],[i,-s,j,0,-1,0],[s,i,j,1,0,0],[-s,i,j,-1,0,0])}return a};
+P.knot=()=>{const a=[],f=t=>[Math.sin(t)+2*Math.sin(2*t),Math.cos(t)-2*Math.cos(2*t),-Math.sin(3*t)];for(let t=0;t<6.283;t+=.008){const c=f(t),n=f(t+.01),T=n.map((v,i)=>v-c[i]),l=Math.hypot(...T);T.forEach((v,i)=>T[i]=v/l);let B=[T[1]*.3-T[2]*.2,T[2]*.1-T[0]*.3,T[0]*.2-T[1]*.1];const bl=Math.hypot(...B);B=B.map(v=>v/bl);const N=[T[1]*B[2]-T[2]*B[1],T[2]*B[0]-T[0]*B[2],T[0]*B[1]-T[1]*B[0]];for(let v=0;v<6.283;v+=.35){const cs=Math.cos(v),sn=Math.sin(v),nx=N[0]*cs+B[0]*sn,ny=N[1]*cs+B[1]*sn,nz=N[2]*cs+B[2]*sn;a.push([(c[0]+.38*nx)*.58,(c[1]+.38*ny)*.58,(c[2]+.38*nz)*.58,nx,ny,nz])}}return a};
+let pts=P.torus(),ang=0;
+const RAMP=' .,:;-=+*xX#%@',B4=[[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+function size(){const r=cv.getBoundingClientRect();W=r.width;H=r.height;cv.width=W*dpr;cv.height=H*dpr;cx.setTransform(dpr,0,0,dpr,0,0)}size();addEventListener('resize',size);
+cv.parentElement.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();tx=((e.clientX-r.left)/r.width-.5)*2;ty=((e.clientY-r.top)/r.height-.5)*2});
+function frame(){requestAnimationFrame(frame);ang+=.012;mx+=(tx-mx)*.06;my+=(ty-my)*.06;
+ const cell=mode==='ascii'?8:5,ch=mode==='ascii'?cell*1.85:cell,cols=Math.floor(W/cell),rows=Math.floor(H/ch),L=new Float32Array(cols*rows),Z=new Float32Array(cols*rows).fill(1e9);
+ const ax=ang*.9+my*1.2+.5,ay=ang+mx*1.6,cax=Math.cos(ax),sax=Math.sin(ax),cay=Math.cos(ay),say=Math.sin(ay),sc=Math.min(cols*cell*.5,rows*ch*.9)/3.1;
+ for(const p of pts){let x=p[0],y=p[1],z=p[2],nx=p[3],ny=p[4],nz=p[5],t;
+  t=y*cax-z*sax;z=y*sax+z*cax;y=t;t=ny*cax-nz*sax;nz=ny*sax+nz*cax;ny=t;
+  t=x*cay+z*say;z=-x*say+z*cay;x=t;t=nx*cay+nz*say;nz=-nx*say+nz*cay;nx=t;
+  const k=7/(7+z),px=Math.floor(cols/2+x*k*sc/cell),py=Math.floor(rows/2+y*k*sc/ch);
+  if(px<0||py<0||px>=cols||py>=rows)continue;const i=py*cols+px;if(z<Z[i]){Z[i]=z;L[i]=Math.max(0,nx*.2+ny*.55-nz*.8)*.9+.08}}
+ cx.clearRect(0,0,W,H);cx.fillStyle=css('--ac');
+ if(mode==='ascii'){cx.font=`700 ${cell*1.55}px JetBrains Mono,monospace`;cx.textBaseline='top';
+  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){const l=L[j*cols+i];if(Z[j*cols+i]>1e8)continue;const c=RAMP[Math.min(13,Math.floor(l*13))];if(c!==' ')cx.fillText(c,i*cell+(W-cols*cell)/2,j*ch+(H-rows*ch)/2)}}
+ else{const ox=(W-cols*cell)/2,oy=(H-rows*ch)/2;for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){if(Z[j*cols+i]>1e8)continue;if(L[j*cols+i]*16>B4[j&3][i&3])cx.fillRect(ox+i*cell,oy+j*ch,cell-1,cell-1)}}}
+frame();
+$$('.tabs button').forEach(s=>s.onclick=()=>{$$('.tabs button').forEach(x=>x.classList.remove('on'));s.classList.add('on');mode=s.dataset.m});
+$$('#sh button').forEach(s=>s.onclick=()=>{const n=s.textContent.replace(/[\[\]]/g,'');$$('#sh button').forEach(x=>{x.classList.remove('on');x.textContent=x.textContent.replace(/[\[\]]/g,'')});s.classList.add('on');s.textContent='['+n+']';shape=n;pts=P[n]();$('#fn').textContent=n.toUpperCase()});
+/* ---------- platform previews ---------- */
+const sc=$('#sc');let n6=0;setInterval(()=>{n6=(n6+1)%4;sc.textContent='⁝ checking '+(n6<2?'default · 3 pods':'payments · OOMKilled')},2200);sc.textContent='⁝ checking default · 3 pods';
+const bars=$('#bars');for(let i=0;i<40;i++)bars.append(document.createElement('i'));const bs=[...bars.children];setInterval(()=>bs.forEach((b,i)=>b.style.height=(6+Math.abs(Math.sin(Date.now()/900+i*.5))*10+Math.random()*4)+'px'),160);
+const dots=$('#dots');for(let i=0;i<14;i++)dots.append(document.createElement('i'));let dp=0;setInterval(()=>{dp=(dp+1)%14;[...dots.children].forEach((d,i)=>d.classList.toggle('on',i===dp||i===(dp+5)%14||i===(dp+10)%14))},450);
+const keys=['provider: gemini-1.5','provider: gpt-4o-mini','provider: claude-3.5'],key=$('#key');let ki=0,kr=0;const showKey=()=>{key.textContent=keys[ki]+' '+(kr?'active ✓':'');};showKey();setInterval(()=>{kr=1-kr;if(!kr)ki=(ki+1)%3;showKey()},1800);
+const bin=$('#bin');setInterval(()=>{let s='';for(let r=0;r<3;r++){for(let c=0;c<10;c++){const q=Math.random();s+=q<.25?'1':q<.45?'0':q<.6?'▓':q<.7?'▒':' ';}s+='\n'}bin.textContent=s.trim()},320);
+/* ---------- TRIAGE. dithered pixel text ---------- */
+function drawShip(){const c=$('#ship'),w=c.parentElement.clientWidth-64,g=document.createElement('canvas');g.width=200;g.height=40;const q=g.getContext('2d');q.fillStyle='#fff';q.font='900 50px JetBrains Mono,monospace';q.textBaseline='alphabetic';q.textAlign='center';q.fillText('TRIAGE.',100,38);
+ const d=q.getImageData(0,0,200,40).data;c.width=w;c.height=Math.round(w*40/200*.95);const x=c.getContext('2d'),s=w/200;x.fillStyle=css('--ac');
+ for(let j=0;j<40;j++)for(let i=0;i<200;i++){if(d[(j*200+i)*4+3]>128&&((i+j)&1)===0)x.fillRect(i*s,j*s,s*.88,s*.88)}}
+document.fonts.ready.then(drawShip);addEventListener('resize',drawShip);
+/* ---------- scramble headings ---------- */
+const G='#$%&*+=?<>/\\{}[]!@0123456789';
+function scramble(el){const t=el.dataset.t;let f=0;const id=setInterval(()=>{f++;const r=Math.floor(f*.9);el.textContent=t.slice(0,r)+t.slice(r).replace(/\S/g,()=>G[Math.random()*G.length|0]).slice(0,8);if(r>=t.length){el.textContent=t;clearInterval(id)}},40)}
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){scramble(e.target);io.unobserve(e.target)}}),{threshold:.6});
+$$('[data-t][id=scr],.cta h2').forEach(e=>io.observe(e));
+</script>
+</body>
+</html>

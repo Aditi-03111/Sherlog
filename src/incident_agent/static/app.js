@@ -7,34 +7,12 @@
   // State
   // -------------------------------------------------------------------------
   const state = {
-    view: window.location.pathname.startsWith("/ui") ? "console" : "home",
     currentReport: null,
     reportsPage: { total: 0, limit: 20, offset: 0, items: [] },
     previewMode: "markdown", // "markdown" | "json"
     previewContent: "",
     previewFilename: "report.md",
   };
-
-  // -------------------------------------------------------------------------
-  // View Navigation (Home <-> Incident Console)
-  // -------------------------------------------------------------------------
-  function setView(view, { push = true } = {}) {
-    state.view = view === "console" ? "console" : "home";
-    const isHome = state.view === "home";
-
-    $("#home-view").hidden = !isHome;
-    $("#console-view").hidden = isHome;
-
-    $("#nav-home").setAttribute("aria-current", isHome ? "page" : "false");
-    $("#nav-console").setAttribute("aria-current", isHome ? "false" : "page");
-
-    if (push) {
-      const targetUrl = isHome ? "/" : "/ui";
-      if (window.location.pathname !== targetUrl) {
-        window.history.pushState({ view: state.view }, "", targetUrl);
-      }
-    }
-  }
 
   function applyPresetToForm(sourceEl) {
     const form = $("#investigate-form");
@@ -381,27 +359,16 @@
   async function loadHealth() {
     const pill = $("#health-pill");
     const text = $("#health-text");
-    const modeEl = $("#home-stat-mode");
-    const modeSubEl = $("#home-stat-mode-sub");
-    const providerEl = $("#home-stat-provider");
     try {
       const data = await apiFetch("/health");
       pill.classList.remove("is-offline");
       pill.classList.add("is-online");
       const mode = data.mock_mode ? "Mock Mode" : "Live Mode";
       text.textContent = `${mode} · ${data.llm_provider}`;
-      modeEl.textContent = mode;
-      modeSubEl.textContent = data.mock_mode
-        ? "Offline synthetic collectors active"
-        : "Connected to configured stack";
-      providerEl.textContent = data.llm_provider;
     } catch (_) {
       pill.classList.remove("is-online");
       pill.classList.add("is-offline");
       text.textContent = "Agent unreachable";
-      modeEl.textContent = "Offline";
-      modeSubEl.textContent = "Cannot reach /health endpoint";
-      providerEl.textContent = "—";
     }
   }
 
@@ -413,55 +380,12 @@
       const data = await apiFetch(`/reports?limit=${state.reportsPage.limit}&offset=${offset}`);
       state.reportsPage = data;
       renderHistoryList();
-      renderHomeRecent();
     } catch (err) {
       const list = $("#history-list");
       list.replaceChildren(
         el("p", { className: "empty-hint", textContent: `Failed to load history: ${err.message}` })
       );
     }
-  }
-
-  function renderHomeRecent() {
-    const { total, items } = state.reportsPage;
-    const approvedCount = items.filter((i) => i.approved).length;
-    $("#home-stat-total").textContent = String(total);
-    $("#home-stat-approved").textContent = `${approvedCount} approved in current page`;
-
-    const container = $("#home-recent-list");
-    const previewItems = items.slice(0, 4);
-    if (!previewItems.length) {
-      container.replaceChildren(
-        el("p", {
-          className: "empty-hint",
-          textContent: "No investigations run in this session yet. Try the sample trace or choose a scenario below.",
-        })
-      );
-      return;
-    }
-
-    container.replaceChildren(
-      ...previewItems.map((item) => {
-        const btn = el("button", { type: "button", className: "history-item" }, [
-          el("div", { className: "history-item-top" }, [
-            badgeForSeverity(item.severity),
-            el("span", { className: "mono", textContent: item.id }),
-          ]),
-          el("div", { className: "history-item-title", textContent: item.incident_title }),
-          el("div", { className: "history-item-meta" }, [
-            el("span", { textContent: `${Math.round(item.confidence * 100)}% conf` }),
-            el("span", { textContent: item.recommended_action.toUpperCase() }),
-            el("span", { textContent: item.approved ? "✓ Approved" : "Pending" }),
-            el("span", { textContent: formatTimestamp(item.generated_at) }),
-          ]),
-        ]);
-        btn.addEventListener("click", async () => {
-          setView("console");
-          await selectReport(item.id);
-        });
-        return btn;
-      })
-    );
   }
 
   function renderHistoryList() {
@@ -1033,87 +957,28 @@
     $("#evidence-anomalies-only").addEventListener("change", renderEvidenceTable);
   }
 
-  function initHomeAndNav() {
-    $("#brand-home-link").addEventListener("click", (e) => {
-      e.preventDefault();
-      setView("home");
-    });
-    $("#nav-home").addEventListener("click", (e) => {
-      e.preventDefault();
-      setView("home");
-    });
-    $("#nav-console").addEventListener("click", (e) => {
-      e.preventDefault();
-      setView("console");
-    });
-
-    $("#home-launch-console").addEventListener("click", () => {
-      setView("console");
-      $("#incident-title").focus();
-    });
-    $("#home-view-all-btn").addEventListener("click", () => {
-      setView("console");
-    });
-
-    document.querySelectorAll(".home-scenario-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        applyPresetToForm(btn);
-        setView("console");
-        $("#incident-title").focus();
-      });
-    });
-
-    $("#home-run-sample").addEventListener("click", async () => {
-      const btn = $("#home-run-sample");
-      const label = $("#home-sample-label");
-      const spinner = btn.querySelector(".btn-spinner");
-      btn.disabled = true;
-      spinner.hidden = false;
-      label.textContent = "Investigating…";
-      try {
-        const report = await apiFetch("/investigate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: "Production API latency increased to 8 seconds",
-            description: "p99 checkout latency jumped from 180ms to 8.1s right after the latest release.",
-            severity: "critical",
-            service: "api",
-            namespace: "production",
-          }),
-        });
-        setView("console");
-        renderReport(report);
-        await loadReports(0);
-      } catch (err) {
-        setView("console");
-        showFormFeedback(`Sample investigation failed: ${err.message}`, "error");
-      } finally {
-        btn.disabled = false;
-        spinner.hidden = true;
-        label.textContent = "Run Sample Latency Investigation";
-      }
-    });
-
-    window.addEventListener("popstate", () => {
-      const view = window.location.pathname.startsWith("/ui") ? "console" : "home";
-      setView(view, { push: false });
-    });
-  }
-
   // -------------------------------------------------------------------------
   // Boot
   // -------------------------------------------------------------------------
-  document.addEventListener("DOMContentLoaded", () => {
-    setView(state.view, { push: false });
+  document.addEventListener("DOMContentLoaded", async () => {
+    const consoleView = $("#console-view");
+    if (consoleView) consoleView.hidden = false;
+    const homeView = $("#home-view");
+    if (homeView) homeView.hidden = true;
+
     initThemeToggle();
     initDialogLightDismissFallback();
-    initHomeAndNav();
     initInvestigationForm();
     initApprovalDialog();
     initPreviewDialog();
     initFiltersAndHistory();
     loadHealth();
-    loadReports(0);
+    await loadReports(0);
+
+    const params = new URLSearchParams(window.location.search);
+    const reportId = params.get("report");
+    if (reportId) {
+      await selectReport(reportId);
+    }
   });
 })();
