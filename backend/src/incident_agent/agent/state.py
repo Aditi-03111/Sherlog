@@ -6,17 +6,20 @@ installed) and the built-in pure-Python orchestrator.
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Optional, TypedDict
 
-from ..models import Evidence, Incident, RootCause, SimilarIncident
+from ..models import CollectorOutcome, Evidence, Incident, RootCause, SimilarIncident
 
 
 class AgentState(TypedDict, total=False):
     incident: Incident
     plan: list[str]
     evidence: list[Evidence]
+    collector_statuses: list[CollectorOutcome]
     root_cause: RootCause
     similar_incidents: list[SimilarIncident]
     timeline: list[str]
     provider: str
+    provider_status: str
+    provider_error: Optional[str]
     recollect_count: int

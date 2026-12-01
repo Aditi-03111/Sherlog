@@ -14,7 +14,8 @@ from incident_agent.collectors import (
     PrometheusCollector,
     build_collectors,
 )
-from incident_agent.models import Evidence
+from incident_agent.config import Settings
+from incident_agent.models import CollectorStatus, Evidence
 
 
 def test_build_collectors_returns_all(settings):
@@ -94,3 +95,224 @@ def test_kubernetes_unavailable_without_kubeconfig_or_incluster(settings, monkey
     collector = KubernetesCollector(settings)
     monkeypatch.setattr(collector, "_in_cluster", lambda: False)
     assert collector.available() is False
+
+
+def test_mock_mode_returns_mock_status(settings, sample_incident):
+    items, outcome = PrometheusCollector(settings).collect_with_status(sample_incident)
+    assert items
+    assert outcome.status == CollectorStatus.MOCK
+    assert outcome.findings_count == len(items)
+    assert outcome.error is None
+
+
+def test_live_mode_unconfigured_collector_never_returns_mock(sample_incident):
+    live_settings = Settings(mock_mode=False, prometheus_url=None)
+    items, outcome = PrometheusCollector(live_settings).collect_with_status(sample_incident)
+    assert items == []
+    assert outcome.status == CollectorStatus.UNCONFIGURED
+    assert outcome.findings_count == 0
+    assert outcome.error is not None
+
+
+def test_live_mode_failing_collector_surfaces_error_without_mock_fallback(
+    sample_incident, monkeypatch
+):
+    live_settings = Settings(mock_mode=False, prometheus_url="http://localhost:9090")
+    collector = PrometheusCollector(live_settings)
+
+    def _boom(_incident):
+        raise RuntimeError("prometheus connection refused")
+
+    monkeypatch.setattr(collector, "_collect_live", _boom)
+    items, outcome = collector.collect_with_status(sample_incident)
+    assert items == []
+    assert outcome.status == CollectorStatus.ERROR
+    assert "prometheus connection refused" in (outcome.error or "")
+
+
+def test_kubernetes_live_collects_oomkill_logs_and_warning_events(
+    sample_incident, monkeypatch
+):
+    from types import SimpleNamespace
+
+    import kubernetes
+
+    pod = SimpleNamespace(
+        metadata=SimpleNamespace(name="api-7f9c", labels={"app": "api"}),
+        status=SimpleNamespace(
+            phase="Running",
+            container_statuses=[
+                SimpleNamespace(
+                    name="api",
+                    restart_count=4,
+                    state=SimpleNamespace(waiting=None, terminated=None),
+                    last_state=SimpleNamespace(
+                        terminated=SimpleNamespace(reason="OOMKilled", exit_code=137)
+                    ),
+                )
+            ],
+        ),
+    )
+    warn_event = SimpleNamespace(
+        type="Warning",
+        reason="OOMKilling",
+        message="Memory cgroup out of memory: Killed process 123 (python)",
+        count=3,
+        involved_object=SimpleNamespace(name="api-7f9c"),
+    )
+
+    class _FakeCoreV1:
+        def list_namespaced_pod(self, namespace):
+            return SimpleNamespace(items=[pod])
+
+        def read_namespaced_pod_log(self, **kwargs):
+            return "FATAL: allocating 2Gi buffer\nKilled"
+
+        def list_namespaced_event(self, namespace):
+            return SimpleNamespace(items=[warn_event])
+
+    monkeypatch.setattr(kubernetes.config, "load_kube_config", lambda **kw: None)
+    monkeypatch.setattr(kubernetes.client, "CoreV1Api", _FakeCoreV1)
+
+    live_settings = Settings(mock_mode=False, kubeconfig="/tmp/fake-kubeconfig")
+    items, outcome = KubernetesCollector(live_settings).collect_with_status(sample_incident)
+
+    assert outcome.status == CollectorStatus.LIVE
+    assert any("OOMKilled" in e.summary and e.anomalous for e in items)
+    assert any("exit_code=137" in (e.detail or "") for e in items)
+    assert any("Killed process 123" in e.summary and e.anomalous for e in items)
+
+
+def test_prometheus_live_scopes_queries_and_handles_empty_series(
+    sample_incident, monkeypatch
+):
+    import httpx
+
+    seen_queries = []
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            q = params["query"]
+            seen_queries.append(q)
+            if "http_request_duration_seconds_bucket" in q:
+                return _FakeResp({"data": {"result": [{"value": [0, "5.2"]}]}})
+            return _FakeResp({"data": {"result": []}})
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    live_settings = Settings(mock_mode=False, prometheus_url="http://localhost:9090")
+    items, outcome = PrometheusCollector(live_settings).collect_with_status(sample_incident)
+
+    assert outcome.status == CollectorStatus.LIVE
+    assert all('service="api"' in q for q in seen_queries)
+    assert any(e.anomalous and "5.2" in e.summary for e in items)
+    assert any("no Prometheus series matched" in e.summary and not e.anomalous for e in items)
+
+
+def test_loki_live_extracts_sample_log_lines(sample_incident, monkeypatch):
+    import httpx
+
+    class _FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "data": {
+                    "result": [
+                        {
+                            "values": [
+                                ["1700000000", "ERROR psycopg2.OperationalError: timeout"],
+                                ["1700000001", "ERROR MemoryError: unable to allocate"],
+                            ]
+                        }
+                    ]
+                }
+            }
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            return _FakeResp()
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    live_settings = Settings(mock_mode=False, loki_url="http://localhost:3100")
+    items, outcome = LokiCollector(live_settings).collect_with_status(sample_incident)
+
+    assert outcome.status == CollectorStatus.LIVE
+    assert len(items) == 1
+    assert items[0].anomalous is True
+    assert "psycopg2.OperationalError" in (items[0].detail or "")
+    assert len(items[0].raw["sample_lines"]) == 2
+
+
+def test_github_live_only_flags_recent_or_matching_commits(sample_incident, monkeypatch):
+    from datetime import timedelta
+
+    import httpx
+
+    stale_dt = (sample_incident.created_at - timedelta(days=10)).isoformat()
+
+    class _FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return [
+                {
+                    "sha": "old1234567",
+                    "commit": {
+                        "message": "docs: update README typo",
+                        "committer": {"date": stale_dt},
+                    },
+                }
+            ]
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            return _FakeResp()
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    live_settings = Settings(
+        mock_mode=False, github_token="tok", github_repo="org/repo"
+    )
+    items, outcome = GitHubCollector(live_settings).collect_with_status(sample_incident)
+
+    assert outcome.status == CollectorStatus.LIVE
+    assert len(items) == 1
+    assert items[0].anomalous is False

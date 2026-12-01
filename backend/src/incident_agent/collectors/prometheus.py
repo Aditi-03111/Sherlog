@@ -42,15 +42,31 @@ class PrometheusCollector(Collector):
         ]
 
     def _collect_live(self, incident: Incident) -> list[Evidence]:
+        import math
+
         import httpx  # lazy
 
         base = self.settings.prometheus_url.rstrip("/")
+        labels: list[str] = []
+        if incident.service:
+            labels.append(f'service="{incident.service}"')
+        if incident.namespace:
+            labels.append(f'namespace="{incident.namespace}"')
+        label_str = ",".join(labels)
+        selector = f"{{{label_str}}}" if label_str else ""
+        err_labels = ['status=~"5.."', *labels]
+        err_selector = "{" + ",".join(err_labels) + "}"
+
         queries = {
             "latency_p99_seconds": (
-                'histogram_quantile(0.99, sum(rate('
-                'http_request_duration_seconds_bucket[5m])) by (le))'
+                f"histogram_quantile(0.99, sum(rate("
+                f"http_request_duration_seconds_bucket{selector}[5m])) by (le))"
             ),
-            "cpu_usage": 'avg(rate(process_cpu_seconds_total[5m]))',
+            "error_rate_5xx": f"sum(rate(http_requests_total{err_selector}[5m]))",
+            "cpu_usage": f"avg(rate(process_cpu_seconds_total{selector}[5m]))",
+            "memory_working_set_mb": (
+                f"avg(container_memory_working_set_bytes{selector}) / 1048576"
+            ),
         }
         evidence: list[Evidence] = []
         with httpx.Client(timeout=10.0) as client:
@@ -60,16 +76,49 @@ class PrometheusCollector(Collector):
                 )
                 resp.raise_for_status()
                 result = resp.json().get("data", {}).get("result", [])
-                value = float(result[0]["value"][1]) if result else 0.0
-                anomalous = metric == "latency_p99_seconds" and value > 1.0
+                if not result:
+                    evidence.append(
+                        Evidence(
+                            source=self.name,
+                            kind=EvidenceKind.METRIC,
+                            summary=f"{metric}: no Prometheus series matched.",
+                            detail=f"query={promql}",
+                            severity=Severity.INFO,
+                            anomalous=False,
+                            raw={"metric": metric, "query": promql, "series_count": 0},
+                        )
+                    )
+                    continue
+
+                raw_val = result[0].get("value", [None, "nan"])[1]
+                value = float(raw_val)
+                if math.isnan(value) or math.isinf(value):
+                    evidence.append(
+                        Evidence(
+                            source=self.name,
+                            kind=EvidenceKind.METRIC,
+                            summary=f"{metric}: NaN/unavailable.",
+                            detail=f"query={promql}",
+                            severity=Severity.INFO,
+                            anomalous=False,
+                            raw={"metric": metric, "query": promql, "value": str(raw_val)},
+                        )
+                    )
+                    continue
+
+                anomalous = (
+                    (metric == "latency_p99_seconds" and value > 1.0)
+                    or (metric == "error_rate_5xx" and value > 0.05)
+                )
                 evidence.append(
                     Evidence(
                         source=self.name,
                         kind=EvidenceKind.METRIC,
-                        summary=f"{metric} = {value:g}",
+                        summary=f"{metric} = {value:.4g}",
+                        detail=f"query={promql}",
                         severity=Severity.CRITICAL if anomalous else Severity.INFO,
                         anomalous=anomalous,
-                        raw={"metric": metric, "value": value},
+                        raw={"metric": metric, "value": value, "query": promql},
                     )
                 )
         return evidence

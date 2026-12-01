@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
 from ..agent import run_investigation
+from ..collectors import build_collectors
 from ..config import get_settings
 from ..models import (
     ApprovalRequest,
@@ -24,11 +25,18 @@ router = APIRouter()
 @router.get("/health", tags=["system"])
 def health() -> dict:
     settings = get_settings()
+    collectors = build_collectors(settings)
+    store = get_store()
     return {
         "status": "ok",
         "app": settings.app_name,
         "mock_mode": settings.mock_mode,
         "llm_provider": settings.effective_provider(),
+        "configured_llm_provider": settings.llm_provider,
+        "provider_issue": settings.provider_issue(),
+        "storage_backend": store.backend_name(),
+        "storage_error": store.storage_error,
+        "collectors_available": {c.name: c.available() for c in collectors},
     }
 
 

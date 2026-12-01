@@ -17,7 +17,12 @@ def make_plan(incident: Incident, settings: Settings | None = None) -> list[str]
     collectors = build_collectors(settings)
     steps = ["Received alert: " + incident.title]
     for c in collectors:
-        mode = "mock" if (settings.mock_mode or not c.available()) else "live"
+        if settings.mock_mode:
+            mode = "mock"
+        elif c.available():
+            mode = "live"
+        else:
+            mode = "unconfigured"
         steps.append(f"Collect evidence from {c.name} ({mode})")
     steps.append("Correlate evidence and determine probable root cause")
     steps.append("Produce incident report and await human approval")

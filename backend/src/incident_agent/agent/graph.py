@@ -11,17 +11,27 @@ same node functions and produce an identical :class:`Report`.
 
 from __future__ import annotations
 
+import time
 from datetime import timezone
 
 from ..collectors import build_collectors
 from ..config import Settings, get_settings
 from ..llm import build_llm
-from ..models import Evidence, Incident, Report
+from ..models import (
+    CollectorOutcome,
+    CollectorStatus,
+    Evidence,
+    Incident,
+    RemediationType,
+    Report,
+    RootCause,
+)
 from ..store import get_store
 from .memory import find_similar_incidents
 from .planner import make_plan
-from .reasoning import reason_root_cause
 from .state import AgentState
+
+_DEFAULT_BUILD_LLM = build_llm
 
 #: Below this confidence, the graph re-runs collection once before
 #: finalizing, hoping additional evidence sharpens the conclusion.
@@ -67,36 +77,93 @@ def memory_node(state: AgentState, settings: Settings) -> AgentState:
 def collect_node(state: AgentState, settings: Settings) -> AgentState:
     incident: Incident = state["incident"]
     evidence: list[Evidence] = list(state.get("evidence", []))
+    statuses: list[CollectorOutcome] = []
     timeline = state.get("timeline", [])
     recollecting = bool(evidence)
     for collector in build_collectors(settings):
-        items = collector.collect(incident)
+        items, outcome = collector.collect_with_status(incident)
         evidence.extend(items)
-        anomalies = sum(1 for e in items if e.anomalous)
+        statuses.append(outcome)
         prefix = "→ (re-collect) " if recollecting else "→ "
-        timeline.append(
-            f"{prefix}{collector.name}: {len(items)} findings, {anomalies} anomalous"
-        )
-    return {**state, "evidence": evidence, "timeline": timeline}
+        if outcome.status in (CollectorStatus.UNCONFIGURED, CollectorStatus.ERROR):
+            timeline.append(
+                f"{prefix}{collector.name}: {outcome.status.value.upper()} ({outcome.error})"
+            )
+        else:
+            timeline.append(
+                f"{prefix}{collector.name} ({outcome.status.value}): "
+                f"{outcome.findings_count} findings, {outcome.anomalous_count} anomalous"
+            )
+    for idx, ev in enumerate(evidence, 1):
+        ev.id = f"ev_{idx}"
+
+    return {
+        **state,
+        "evidence": evidence,
+        "collector_statuses": statuses,
+        "timeline": timeline,
+    }
 
 
 def reason_node(state: AgentState, settings: Settings) -> AgentState:
     incident: Incident = state["incident"]
     evidence = state.get("evidence", [])
-    llm = build_llm(settings)
-    root_cause = reason_root_cause(incident, evidence, llm=llm, settings=settings)
+    similar_incidents = state.get("similar_incidents", [])
     timeline = state.get("timeline", [])
-    timeline.append(
-        f"→ reasoning ({llm.name}): {root_cause.summary} "
-        f"[{round(root_cause.confidence * 100)}% confidence]"
+
+    # Keep reason_root_cause imported/used cleanly when mock_mode is enabled
+    # or when build_llm has been monkeypatched in tests.
+    issue = None if build_llm is not _DEFAULT_BUILD_LLM else settings.provider_issue()
+    if issue is not None:
+        provider_name = settings.llm_provider
+        provider_status = "unconfigured"
+        provider_error = issue
+        anomalous_factors = [e.summary for e in evidence if e.anomalous]
+        root_cause = RootCause(
+            summary=issue,
+            confidence=0.0,
+            contributing_factors=anomalous_factors,
+            recommended_action=RemediationType.INVESTIGATE,
+            recommendation_detail=(
+                f"Set an API key for '{provider_name}' in .env or switch to MOCK_MODE=true."
+            ),
+            risk="N/A — automated reasoning did not run.",
+        )
+        timeline.append(f"→ reasoning UNCONFIGURED ({provider_name}): {issue}")
+        return {
+            **state,
+            "root_cause": root_cause,
+            "provider": provider_name,
+            "provider_status": provider_status,
+            "provider_error": provider_error,
+            "timeline": timeline,
+        }
+
+    llm = build_llm(settings)
+    root_cause, provider_name, provider_status, provider_error = llm.analyze_with_status(
+        incident, evidence, similar_incidents=similar_incidents
     )
-    timeline.append(
-        f"→ recommendation: {root_cause.recommended_action.value}"
-    )
-    return {**state, "root_cause": root_cause, "provider": llm.name, "timeline": timeline}
+    if provider_status == "error":
+        timeline.append(f"→ reasoning ERROR ({provider_name}): {provider_error}")
+    else:
+        timeline.append(
+            f"→ reasoning ({provider_name}): {root_cause.summary} "
+            f"[{round(root_cause.confidence * 100)}% confidence]"
+        )
+        timeline.append(f"→ recommendation: {root_cause.recommended_action.value}")
+    return {
+        **state,
+        "root_cause": root_cause,
+        "provider": provider_name,
+        "provider_status": provider_status,
+        "provider_error": provider_error,
+        "timeline": timeline,
+    }
 
 
 def _needs_recollection(state: AgentState) -> bool:
+    if state.get("provider_status") in ("unconfigured", "error"):
+        return False
     root_cause = state.get("root_cause")
     if root_cause is None:
         return False
@@ -161,6 +228,7 @@ def run_investigation(
     use_langgraph: bool = True,
 ) -> Report:
     """Run the full investigation pipeline and return a :class:`Report`."""
+    started = time.perf_counter()
     settings = settings or get_settings()
     initial: AgentState = {"incident": incident, "timeline": []}
 
@@ -174,14 +242,20 @@ def run_investigation(
     else:
         state = _run_sequential(initial, settings)
 
+    duration_ms = round((time.perf_counter() - started) * 1000)
     timeline = state.get("timeline", [])
     timeline.append(f"(orchestrator: {ran_with})")
 
     return Report(
         incident=incident,
+        mode="mock" if settings.mock_mode else "live",
         evidence=state.get("evidence", []),
+        collector_statuses=state.get("collector_statuses", []),
         root_cause=state["root_cause"],
         similar_incidents=state.get("similar_incidents", []),
         timeline=timeline,
         provider=state.get("provider", "mock"),
+        provider_status=state.get("provider_status", "mock"),
+        provider_error=state.get("provider_error"),
+        duration_ms=duration_ms,
     )

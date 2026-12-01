@@ -10,8 +10,16 @@ from incident_agent.agent.graph import (
     MAX_RECOLLECTIONS,
     _needs_recollection,
 )
+from incident_agent.config import Settings
 from incident_agent.llm.base import LLMProvider
-from incident_agent.models import Incident, RemediationType, Report, RootCause
+from incident_agent.models import (
+    CollectorStatus,
+    Evidence,
+    Incident,
+    RemediationType,
+    Report,
+    RootCause,
+)
 
 
 def test_make_plan_lists_all_sources(settings, sample_incident):
@@ -108,3 +116,76 @@ def test_low_confidence_triggers_single_recollection(
     # double the findings compared to a single collection pass.
     single_pass_count = len(report.evidence) // 2
     assert single_pass_count > 0
+
+
+def test_live_mode_missing_configs_never_inject_mock_data(sample_incident):
+    live_settings = Settings(mock_mode=False, llm_provider="gemini", gemini_api_key=None)
+    report = run_investigation(sample_incident, live_settings, use_langgraph=False)
+
+    assert report.mode == "live"
+    assert report.evidence == []
+    assert len(report.collector_statuses) == 6
+    assert all(cs.status == CollectorStatus.UNCONFIGURED for cs in report.collector_statuses)
+    assert report.provider == "gemini"
+    assert report.provider_status == "unconfigured"
+    assert report.provider_error is not None
+    assert report.root_cause.confidence == 0.0
+    assert any("UNCONFIGURED" in line for line in report.timeline)
+
+
+def test_live_mode_surfaces_partial_live_evidence_and_llm_error(
+    monkeypatch, sample_incident
+):
+    from incident_agent.collectors import PrometheusCollector
+
+    live_settings = Settings(
+        mock_mode=False,
+        llm_provider="gemini",
+        gemini_api_key="test-key",
+        prometheus_url="http://localhost:9090",
+    )
+
+    class _FailingGemini(LLMProvider):
+        name = "gemini"
+
+        def __init__(self):
+            super().__init__("gemini-1.5-flash")
+
+        def complete(self, system: str, user: str) -> str:
+            raise RuntimeError("upstream gemini timeout")
+
+    monkeypatch.setattr(
+        PrometheusCollector,
+        "_collect_live",
+        lambda self, inc: [
+            Evidence(source="prometheus", summary="live p99=4.2s", anomalous=True)
+        ],
+    )
+    monkeypatch.setattr("incident_agent.agent.graph.build_llm", lambda s: _FailingGemini())
+
+    report = run_investigation(sample_incident, live_settings, use_langgraph=False)
+    assert report.mode == "live"
+    assert len(report.evidence) == 1
+    assert report.evidence[0].summary == "live p99=4.2s"
+
+    by_source = {cs.source: cs for cs in report.collector_statuses}
+    assert by_source["prometheus"].status == CollectorStatus.LIVE
+    assert by_source["loki"].status == CollectorStatus.UNCONFIGURED
+    assert report.provider_status == "error"
+    assert "upstream gemini timeout" in (report.provider_error or "")
+    assert report.root_cause.confidence == 0.0
+
+
+def test_investigation_assigns_sequential_evidence_ids_and_valid_refs(
+    settings, sample_incident
+):
+    report = run_investigation(sample_incident, settings, use_langgraph=False)
+    ids = [e.id for e in report.evidence]
+    assert ids == [f"ev_{i}" for i in range(1, len(report.evidence) + 1)]
+    assert report.root_cause.evidence_refs
+    assert set(report.root_cause.evidence_refs).issubset(set(ids))
+
+
+def test_langgraph_orchestrator_runs_directly(settings, sample_incident):
+    report = run_investigation(sample_incident, settings, use_langgraph=True)
+    assert "(orchestrator: langgraph)" in report.timeline

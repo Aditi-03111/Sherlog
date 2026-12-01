@@ -43,7 +43,12 @@ class LokiCollector(Collector):
 
         base = self.settings.loki_url.rstrip("/")
         service = incident.service or "api"
-        query = f'{{app="{service}"}} |~ "(?i)error|timeout|exception"'
+        stream_labels = [f'app="{service}"']
+        if incident.namespace:
+            stream_labels.append(f'namespace="{incident.namespace}"')
+        query = (
+            "{" + ", ".join(stream_labels) + '} |~ "(?i)error|timeout|exception|oom|killed|panic"'
+        )
         with httpx.Client(timeout=10.0) as client:
             resp = client.get(
                 f"{base}/loki/api/v1/query_range",
@@ -51,14 +56,29 @@ class LokiCollector(Collector):
             )
             resp.raise_for_status()
             streams = resp.json().get("data", {}).get("result", [])
-        total = sum(len(s.get("values", [])) for s in streams)
+
+        sample_lines: list[str] = []
+        total = 0
+        for stream in streams:
+            values = stream.get("values", []) or []
+            total += len(values)
+            for entry in values:
+                if len(entry) >= 2 and len(sample_lines) < 5:
+                    sample_lines.append(str(entry[1])[:300])
+
+        detail = " | ".join(sample_lines) if sample_lines else None
         return [
             Evidence(
                 source=self.name,
                 kind=EvidenceKind.LOG,
-                summary=f"{total} error/timeout log lines matched for '{service}'.",
+                summary=f"{total} error/timeout/OOM log lines matched for '{service}'.",
+                detail=detail,
                 severity=Severity.HIGH if total else Severity.INFO,
                 anomalous=total > 0,
-                raw={"matched_lines": total, "query": query},
+                raw={
+                    "matched_lines": total,
+                    "query": query,
+                    "sample_lines": sample_lines,
+                },
             )
         ]

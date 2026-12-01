@@ -34,37 +34,66 @@ class GitHubCollector(Collector):
         ]
 
     def _collect_live(self, incident: Incident) -> list[Evidence]:
+        from datetime import datetime, timezone
+
         import httpx  # lazy
 
         repo = self.settings.github_repo
+        api_base = self.settings.github_api_base.rstrip("/")
         headers = {
             "Authorization": f"Bearer {self.settings.github_token}",
             "Accept": "application/vnd.github+json",
         }
         with httpx.Client(timeout=10.0, headers=headers) as client:
             resp = client.get(
-                f"https://api.github.com/repos/{repo}/commits",
+                f"{api_base}/repos/{repo}/commits",
                 params={"per_page": 5},
             )
             resp.raise_for_status()
             commits = resp.json()
 
+        ref_time = incident.created_at
+        if ref_time.tzinfo is None:
+            ref_time = ref_time.replace(tzinfo=timezone.utc)
+
         evidence: list[Evidence] = []
         for c in commits[:5]:
-            message = c.get("commit", {}).get("message", "").splitlines()[0]
-            sha = c.get("sha", "")[:7]
+            commit_obj = c.get("commit", {}) or {}
+            message = (commit_obj.get("message") or "").splitlines()[0]
+            sha = (c.get("sha") or "")[:7]
+            date_str = (
+                (commit_obj.get("committer") or {}).get("date")
+                or (commit_obj.get("author") or {}).get("date")
+            )
+            age_minutes = None
+            is_recent = False
+            if date_str:
+                try:
+                    dt = datetime.fromisoformat(str(date_str).replace("Z", "+00:00"))
+                    age_minutes = round((ref_time - dt).total_seconds() / 60.0, 1)
+                    is_recent = -5.0 <= age_minutes <= 120.0
+                except ValueError:
+                    pass
+            mentions_service = bool(
+                incident.service and incident.service.lower() in message.lower()
+            )
+            anomalous = is_recent or mentions_service
             evidence.append(
                 Evidence(
                     source=self.name,
                     kind=EvidenceKind.DEPLOYMENT,
                     summary=f"Recent commit {sha}: {message}",
-                    severity=Severity.INFO,
-                    anomalous=False,
-                    raw={"sha": sha, "message": message},
+                    detail=(
+                        f"age_minutes={age_minutes}" if age_minutes is not None else None
+                    ),
+                    severity=Severity.HIGH if anomalous else Severity.INFO,
+                    anomalous=anomalous,
+                    raw={
+                        "sha": sha,
+                        "message": message,
+                        "date": date_str,
+                        "age_minutes": age_minutes,
+                    },
                 )
             )
-        if evidence:
-            # Treat the most recent commit as a potential deploy trigger.
-            evidence[0].anomalous = True
-            evidence[0].severity = Severity.MEDIUM
         return evidence

@@ -19,12 +19,19 @@ def report_to_markdown(report: Report) -> str:
     lines.append("")
     lines.append(f"- **Report ID:** `{report.id}`")
     lines.append(f"- **Generated:** {report.generated_at.isoformat()}")
+    lines.append(f"- **Mode:** {report.mode}")
+    if report.duration_ms is not None:
+        lines.append(f"- **Duration:** {report.duration_ms} ms")
     lines.append(f"- **Severity:** {incident.severity.value}")
     if incident.service:
         lines.append(f"- **Service:** {incident.service}")
     if incident.namespace:
         lines.append(f"- **Namespace:** {incident.namespace}")
-    lines.append(f"- **Reasoning provider:** {report.provider}")
+    lines.append(
+        f"- **Reasoning provider:** {report.provider} ({report.provider_status})"
+    )
+    if report.provider_error:
+        lines.append(f"- **Provider error:** {report.provider_error}")
     lines.append(f"- **Approved:** {'Yes' if report.approved else 'No'}")
     lines.append("")
 
@@ -48,6 +55,9 @@ def report_to_markdown(report: Report) -> str:
     lines.append(f"**{rc.summary}**")
     lines.append("")
     lines.append(f"- **Confidence:** {report.confidence_pct()}%")
+    if rc.evidence_refs:
+        refs = ", ".join(f"`{ref}`" for ref in rc.evidence_refs)
+        lines.append(f"- **Evidence cited:** {refs}")
     lines.append(f"- **Recommended action:** {rc.recommended_action.value.upper()}")
     if rc.recommendation_detail:
         lines.append(f"- **Detail:** {rc.recommendation_detail}")
@@ -75,14 +85,29 @@ def report_to_markdown(report: Report) -> str:
             )
         lines.append("")
 
+    if report.collector_statuses:
+        lines.append("## Collector Status")
+        lines.append("")
+        lines.append("| Collector | Status | Findings | Anomalous | Error |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for cs in report.collector_statuses:
+            err = cs.error or "—"
+            lines.append(
+                f"| {cs.source} | {cs.status.value} | {cs.findings_count} | "
+                f"{cs.anomalous_count} | {err} |"
+            )
+        lines.append("")
+
     if report.evidence:
         lines.append("## Evidence")
         lines.append("")
-        lines.append("| Source | Kind | Anomalous | Summary |")
-        lines.append("| --- | --- | --- | --- |")
+        lines.append("| ID | Source | Kind | Anomalous | Summary |")
+        lines.append("| --- | --- | --- | --- | --- |")
         for e in report.evidence:
             flag = "⚠️ Yes" if e.anomalous else "No"
-            lines.append(f"| {e.source} | {e.kind.value} | {flag} | {e.summary} |")
+            lines.append(
+                f"| `{e.id}` | {e.source} | {e.kind.value} | {flag} | {e.summary} |"
+            )
         lines.append("")
 
     lines.append("---")

@@ -25,13 +25,27 @@ def _print_report(report) -> None:
     print(f"🚨 INCIDENT REPORT  ({report.id})")
     print("=" * 68)
     print(f"Incident : {report.incident.title}")
-    print(f"Provider : {report.provider}")
+    print(f"Mode     : {report.mode}")
+    if report.duration_ms is not None:
+        print(f"Duration : {report.duration_ms} ms")
+    print(f"Provider : {report.provider} ({report.provider_status})")
+    if report.provider_error:
+        print(f"Warning  : {report.provider_error}")
+    failed_collectors = [
+        c for c in report.collector_statuses if c.status.value in ("error", "unconfigured")
+    ]
+    if failed_collectors:
+        print("\n--- Collector Issues ---")
+        for c in failed_collectors:
+            print(f"  - {c.source}: {c.status.value.upper()} — {c.error}")
     print("\n--- Timeline ---")
     for line in report.timeline:
         print(f"  {line}")
     print("\n--- Root Cause ---")
     print(f"  {rc.summary}")
     print(f"  Confidence     : {report.confidence_pct()}%")
+    if rc.evidence_refs:
+        print(f"  Cited evidence : {', '.join(rc.evidence_refs)}")
     if rc.contributing_factors:
         print("  Contributing factors:")
         for f in rc.contributing_factors:

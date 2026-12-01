@@ -10,20 +10,26 @@ import json
 import re
 from typing import Any
 
-from ..models import Evidence, Incident, RemediationType, RootCause
+from ..models import Evidence, Incident, RemediationType, RootCause, SimilarIncident
 
 SYSTEM_PROMPT = (
     "You are a senior Site Reliability Engineer acting as an incident "
-    "investigator. You are given an incident and a list of evidence gathered "
-    "from metrics, logs, Kubernetes, deployments and CI/CD systems. "
-    "Analyze the evidence and determine the single most probable root cause. "
-    "Be concise, technical and decisive. You never execute changes yourself; "
-    "you only recommend an action for a human to approve.\n\n"
+    "investigator. You are given an incident and a list of telemetry evidence "
+    "items, each prefixed with an ID like [ev_1]. "
+    "Analyze ONLY the supplied evidence and determine the single most probable root cause. "
+    "Never invent metrics, log lines, timestamps, or evidence IDs. "
+    "Support every conclusion by citing the exact evidence IDs in `evidence_refs`. "
+    "Choose `rollback` when a recent deployment or commit introduced the fault, "
+    "`scale` when pods/resources hit capacity or OOM limits, `restart` for stuck "
+    "CrashLooping workloads without a recent code change, and `config_change` "
+    "for standalone tuning. "
+    "You never execute changes yourself; you only recommend an action for a human to approve.\n\n"
     "Respond with ONLY a JSON object (no markdown fences) of the form:\n"
     "{\n"
     '  "summary": "one-sentence probable root cause",\n'
     '  "confidence": 0.0-1.0,\n'
-    '  "contributing_factors": ["factor 1", "factor 2"],\n'
+    '  "contributing_factors": ["[ev_1] factor backed by evidence"],\n'
+    '  "evidence_refs": ["ev_1", "ev_2"],\n'
     '  "recommended_action": '
     '"rollback|scale|restart|config_change|investigate|none",\n'
     '  "recommendation_detail": "what the human should do",\n'
@@ -32,7 +38,11 @@ SYSTEM_PROMPT = (
 )
 
 
-def build_user_prompt(incident: Incident, evidence: list[Evidence]) -> str:
+def build_user_prompt(
+    incident: Incident,
+    evidence: list[Evidence],
+    similar_incidents: list[SimilarIncident] | None = None,
+) -> str:
     lines: list[str] = []
     lines.append("## INCIDENT")
     lines.append(f"Title: {incident.title}")
@@ -47,20 +57,34 @@ def build_user_prompt(incident: Incident, evidence: list[Evidence]) -> str:
     lines.append("\n## EVIDENCE")
     if not evidence:
         lines.append("(no evidence collected)")
-    for i, ev in enumerate(evidence, 1):
+    for ev in evidence:
         flag = " [ANOMALY]" if ev.anomalous else ""
         lines.append(
-            f"{i}. ({ev.source}/{ev.kind.value}){flag} {ev.summary}"
+            f"[{ev.id}] ({ev.source}/{ev.kind.value}){flag} {ev.summary}"
         )
         if ev.detail:
             lines.append(f"   detail: {ev.detail}")
+        if ev.raw:
+            lines.append(f"   raw: {json.dumps(ev.raw, sort_keys=True)}")
+
+    if similar_incidents:
+        lines.append("\n## SIMILAR PAST INCIDENTS")
+        for sim in similar_incidents:
+            lines.append(
+                f"- {sim.report_id} ({round(sim.similarity * 100)}% match): "
+                f"{sim.incident_title} -> {sim.root_cause_summary} "
+                f"[action: {sim.recommended_action.value}]"
+            )
 
     lines.append("\nReturn the JSON object described in the system prompt.")
     return "\n".join(lines)
 
 
-def parse_root_cause(text: str) -> RootCause:
-    """Parse an LLM response into a RootCause, tolerating minor noise."""
+def parse_root_cause(
+    text: str,
+    valid_evidence_ids: set[str] | None = None,
+) -> RootCause:
+    """Parse an LLM response into a RootCause, validating evidence citations."""
     data = _extract_json(text)
 
     action_raw = str(data.get("recommended_action", "investigate")).lower()
@@ -80,10 +104,30 @@ def parse_root_cause(text: str) -> RootCause:
     if isinstance(factors, str):
         factors = [factors]
 
+    raw_refs = data.get("evidence_refs", [])
+    if isinstance(raw_refs, str):
+        raw_refs = [raw_refs]
+    dedup_refs: list[str] = []
+    seen: set[str] = set()
+    for ref in raw_refs:
+        cleaned = str(ref).strip().strip("[]")
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            dedup_refs.append(cleaned)
+
+    unverified_refs: list[str] = []
+    if valid_evidence_ids is not None:
+        verified_refs = [r for r in dedup_refs if r in valid_evidence_ids]
+        unverified_refs = [r for r in dedup_refs if r not in valid_evidence_ids]
+    else:
+        verified_refs = dedup_refs
+
     return RootCause(
         summary=str(data.get("summary", "Undetermined root cause")).strip(),
         confidence=confidence,
         contributing_factors=[str(f) for f in factors],
+        evidence_refs=verified_refs,
+        unverified_refs=unverified_refs,
         recommended_action=action,
         recommendation_detail=str(data.get("recommendation_detail", "")).strip(),
         risk=str(data.get("risk", "")).strip(),

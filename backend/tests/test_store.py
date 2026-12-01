@@ -72,3 +72,65 @@ def test_get_backfills_memory_cache_after_redis_hit(settings):
     assert fetched.id == report.id
     # Now backfilled into memory.
     assert report.id in store._mem
+
+
+def test_sql_database_persistence_across_store_restarts(tmp_path):
+    from incident_agent.config import Settings
+
+    db_url = f"sqlite:///{tmp_path / 'incidents.db'}"
+    cfg = Settings(mock_mode=True, llm_provider="mock", database_url=db_url)
+
+    store1 = ReportStore(cfg)
+    assert store1.backend_name() == "sql"
+    r1 = _make_report()
+    r2 = _make_report()
+    store1.save(r1)
+    store1.save(r2)
+
+    # Update approval on r1
+    r1.approved = True
+    store1.save(r1)
+
+    # Simulate fresh process with a new ReportStore pointing to the same DB
+    store2 = ReportStore(cfg)
+    assert store2._mem == {}
+    fetched = store2.get(r1.id)
+    assert fetched is not None
+    assert fetched.approved is True
+
+    items, total = store2.list_reports(limit=10, offset=0)
+    assert total == 2
+    assert {item.id for item in items} == {r1.id, r2.id}
+    assert set(store2.list_ids()) == {r1.id, r2.id}
+
+
+class _IndexedFakeRedis(_FakeRedis):
+    def __init__(self):
+        super().__init__()
+        self._zset: dict[str, float] = {}
+
+    def zadd(self, key: str, mapping: dict[str, float]):
+        self._zset.update(mapping)
+
+    def zcard(self, key: str) -> int:
+        return len(self._zset)
+
+    def zrevrange(self, key: str, start: int, end: int) -> list[str]:
+        ordered = sorted(self._zset.items(), key=lambda kv: kv[1], reverse=True)
+        stop = None if end < 0 else end + 1
+        return [k for k, _ in ordered[start:stop]]
+
+
+def test_redis_list_reports_survives_memory_clear(settings):
+    store = ReportStore(settings)
+    store._redis = _IndexedFakeRedis()
+
+    r1 = _make_report()
+    r2 = _make_report()
+    store.save(r1)
+    store.save(r2)
+    store._mem.clear()
+
+    items, total = store.list_reports(limit=10, offset=0)
+    assert total == 2
+    assert {item.id for item in items} == {r1.id, r2.id}

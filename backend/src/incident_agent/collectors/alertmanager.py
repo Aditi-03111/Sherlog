@@ -49,6 +49,18 @@ class AlertmanagerCollector(Collector):
             resp.raise_for_status()
             alerts = resp.json()
 
+        if not alerts:
+            return [
+                Evidence(
+                    source=self.name,
+                    kind=EvidenceKind.OTHER,
+                    summary="No active Alertmanager alerts firing.",
+                    severity=Severity.INFO,
+                    anomalous=False,
+                    raw={"active_alerts": 0},
+                )
+            ]
+
         evidence: list[Evidence] = []
         for alert in alerts:
             labels = alert.get("labels", {}) or {}
@@ -56,12 +68,14 @@ class AlertmanagerCollector(Collector):
             status = (alert.get("status", {}) or {}).get("state", "unknown")
             alertname = labels.get("alertname", "unknown")
             severity_label = labels.get("severity", "info").lower()
+            target_svc = labels.get("service") or labels.get("app")
+            service_match = bool(incident.service and target_svc == incident.service)
             firing = status == "active"
             anomalous = firing and severity_label in _ANOMALOUS_SEVERITIES
 
             summary = f"Alert '{alertname}' is {status}"
-            if labels.get("service"):
-                summary += f" (service: {labels['service']})"
+            if target_svc:
+                summary += f" (service: {target_svc})"
             detail = annotations.get("description") or annotations.get("summary")
 
             evidence.append(
@@ -72,7 +86,14 @@ class AlertmanagerCollector(Collector):
                     detail=detail,
                     severity=Severity.CRITICAL if anomalous else Severity.INFO,
                     anomalous=anomalous,
-                    raw={"alertname": alertname, "status": status, "labels": labels},
+                    raw={
+                        "alertname": alertname,
+                        "status": status,
+                        "labels": labels,
+                        "service_match": service_match,
+                        "startsAt": alert.get("startsAt"),
+                    },
                 )
             )
+        evidence.sort(key=lambda e: (not e.raw.get("service_match"), not e.anomalous))
         return evidence

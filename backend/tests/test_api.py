@@ -133,6 +133,9 @@ def test_ui_and_static_assets(client):
     assert "text/html" in ui.headers["content-type"]
     assert "veronica_protocol" in ui.text
     assert 'id="console-view"' in ui.text
+    assert 'id="collector-statuses-panel"' in ui.text
+    assert 'id="evidence-refs-wrap"' in ui.text
+    assert 'id="provider-alert"' in ui.text
 
     browser_root = client.get("/", headers={"Accept": "text/html,application/xhtml+xml"})
     assert browser_root.status_code == 200
@@ -161,3 +164,29 @@ def test_report_markdown_endpoint(client):
 
     missing = client.get("/reports/does-not-exist/markdown")
     assert missing.status_code == 404
+
+
+def test_investigate_live_mode_surfaces_unconfigured_statuses(client, monkeypatch):
+    from incident_agent.config import get_settings
+
+    monkeypatch.setenv("MOCK_MODE", "false")
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+
+    resp = client.post(
+        "/investigate",
+        json={"title": "Live mode check", "service": "api", "severity": "high"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mode"] == "live"
+    assert body["evidence"] == []
+    assert body["provider_status"] == "unconfigured"
+    assert len(body["collector_statuses"]) == 6
+    assert all(cs["status"] == "unconfigured" for cs in body["collector_statuses"])
+
+    health = client.get("/health").json()
+    assert health["mock_mode"] is False
+    assert health["provider_issue"] is not None
+    assert health["collectors_available"]["prometheus"] is False

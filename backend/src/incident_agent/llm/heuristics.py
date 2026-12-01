@@ -39,6 +39,7 @@ def heuristic_root_cause(incident: Incident, evidence: list[Evidence]) -> RootCa
     factors = [e.summary for e in anomalies] or [
         "No clear anomaly detected in the collected evidence"
     ]
+    refs = [e.id for e in anomalies]
 
     # ---- Decision tree (ordered by specificity) ----
     if has_recent_deploy and (db_signal or latency_signal):
@@ -49,6 +50,7 @@ def heuristic_root_cause(incident: Incident, evidence: list[Evidence]) -> RootCa
             ),
             confidence=0.9,
             contributing_factors=factors,
+            evidence_refs=refs,
             recommended_action=RemediationType.ROLLBACK,
             recommendation_detail=(
                 "Roll back to the previous known-good release and confirm "
@@ -62,6 +64,7 @@ def heuristic_root_cause(incident: Incident, evidence: list[Evidence]) -> RootCa
             summary="Pods are being OOM-killed due to insufficient memory limits.",
             confidence=0.82,
             contributing_factors=factors,
+            evidence_refs=refs,
             recommended_action=RemediationType.SCALE,
             recommendation_detail=(
                 "Increase the memory limit/request for the affected workload "
@@ -75,6 +78,7 @@ def heuristic_root_cause(incident: Incident, evidence: list[Evidence]) -> RootCa
             summary="One or more pods are in CrashLoopBackOff and failing to start.",
             confidence=0.78,
             contributing_factors=factors,
+            evidence_refs=refs,
             recommended_action=RemediationType.RESTART,
             recommendation_detail=(
                 "Inspect the crashing container's logs and readiness probe, "
@@ -88,6 +92,7 @@ def heuristic_root_cause(incident: Incident, evidence: list[Evidence]) -> RootCa
             summary="A failing CI/CD pipeline likely shipped a broken artifact.",
             confidence=0.7,
             contributing_factors=factors,
+            evidence_refs=refs,
             recommended_action=RemediationType.ROLLBACK,
             recommendation_detail=(
                 "Roll back to the last successful pipeline artifact and "
@@ -101,6 +106,7 @@ def heuristic_root_cause(incident: Incident, evidence: list[Evidence]) -> RootCa
             summary="A database dependency appears degraded (timeouts/pool exhaustion).",
             confidence=0.65,
             contributing_factors=factors,
+            evidence_refs=refs,
             recommended_action=RemediationType.INVESTIGATE,
             recommendation_detail=(
                 "Check database connection pool sizing, slow queries and "
@@ -117,6 +123,7 @@ def heuristic_root_cause(incident: Incident, evidence: list[Evidence]) -> RootCa
             ),
             confidence=0.45,
             contributing_factors=factors,
+            evidence_refs=refs,
             recommended_action=RemediationType.INVESTIGATE,
             recommendation_detail=(
                 "Correlate the flagged anomalies on a shared timeline to "

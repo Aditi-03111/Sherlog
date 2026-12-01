@@ -16,7 +16,7 @@ LLMProviderName = Literal["gemini", "openai", "anthropic", "mock"]
 
 # Sensible default models per provider, used when LLM_MODEL is not set.
 DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-1.5-flash",
+    "gemini": "gemini-3.5-flash-lite",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-3-5-sonnet-latest",
     "mock": "rule-based-v1",
@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     # ---- GitHub ----
     github_token: Optional[str] = None
     github_repo: Optional[str] = None
+    github_api_base: str = "https://api.github.com"
 
     # ---- Jenkins ----
     jenkins_url: Optional[str] = None
@@ -102,6 +103,17 @@ class Settings(BaseSettings):
         if not self.api_key_for(self.llm_provider):
             return "mock"
         return self.llm_provider
+
+    def provider_issue(self) -> Optional[str]:
+        """Return an explicit configuration error if LIVE mode lacks a key."""
+        if self.mock_mode or self.llm_provider == "mock":
+            return None
+        if not self.api_key_for(self.llm_provider):
+            return (
+                f"LLM provider '{self.llm_provider}' has no API key configured "
+                "while MOCK_MODE=false."
+            )
+        return None
 
 
 @lru_cache

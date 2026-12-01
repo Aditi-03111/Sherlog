@@ -533,7 +533,16 @@
             <p id="report-description" class="report-description" hidden></p>
 
             <dl class="report-meta" id="report-meta"></dl>
+            <div id="provider-alert" class="form-feedback error provider-alert" role="alert" hidden></div>
           </header>
+
+          <section id="collector-statuses-panel" class="panel collector-panel" aria-labelledby="collectors-status-heading" hidden>
+            <div class="collector-panel-header">
+              <h3 id="collectors-status-heading" class="section-heading">Collector Status</h3>
+              <span id="collectors-status-summary" class="panel-hint"></span>
+            </div>
+            <div id="collector-statuses-grid" class="collector-grid"></div>
+          </section>
 
           <section class="panel rca-card" aria-labelledby="rca-heading">
             <div class="rca-top">
@@ -566,6 +575,11 @@
             <div id="factors-wrap" class="factors-wrap" hidden>
               <h4>Contributing Factors</h4>
               <ul id="rca-factors" class="factors-list"></ul>
+            </div>
+
+            <div id="evidence-refs-wrap" class="factors-wrap" hidden>
+              <h4>Cited Telemetry Evidence</h4>
+              <div id="rca-evidence-refs" class="cited-refs-list"></div>
             </div>
           </section>
 

@@ -364,7 +364,8 @@
       pill.classList.remove("is-offline");
       pill.classList.add("is-online");
       const mode = data.mock_mode ? "Mock Mode" : "Live Mode";
-      text.textContent = `${mode} · ${data.llm_provider}`;
+      const issueNote = data.provider_issue ? " (unconfigured)" : "";
+      text.textContent = `${mode} · ${data.llm_provider}${issueNote}`;
     } catch (_) {
       pill.classList.remove("is-online");
       pill.classList.add("is-offline");
@@ -476,10 +477,24 @@
     const rc = report.root_cause;
 
     // Badges
+    const modeLabel = (report.mode || "mock").toUpperCase();
+    const provStatus = report.provider_status || "mock";
+    const provBadgeClass =
+      provStatus === "error" || provStatus === "unconfigured"
+        ? "badge badge-critical"
+        : "badge badge-neutral";
+
     $("#report-badges").replaceChildren(
       badgeForSeverity(inc.severity),
       badgeForApproval(report),
-      el("span", { className: "badge badge-neutral", textContent: `Provider: ${report.provider}` })
+      el("span", {
+        className: report.mode === "live" ? "badge badge-info" : "badge badge-neutral",
+        textContent: `Mode: ${modeLabel}`,
+      }),
+      el("span", {
+        className: provBadgeClass,
+        textContent: `Provider: ${report.provider} (${provStatus})`,
+      })
     );
 
     $("#report-title").textContent = inc.title;
@@ -497,6 +512,9 @@
       ["Report ID", report.id, true],
       ["Generated", formatTimestamp(report.generated_at), false],
     ];
+    if (report.duration_ms !== null && report.duration_ms !== undefined) {
+      metaItems.push(["Duration", `${report.duration_ms} ms`, true]);
+    }
     if (inc.service) metaItems.push(["Service", inc.service, true]);
     if (inc.namespace) metaItems.push(["Namespace", inc.namespace, true]);
     const labelEntries = Object.entries(inc.labels || {});
@@ -511,6 +529,66 @@
         ])
       )
     );
+
+    // Explicit provider error / unconfigured banner
+    const provAlert = $("#provider-alert");
+    if (report.provider_error) {
+      provAlert.hidden = false;
+      provAlert.textContent = `⚠ Reasoning issue (${report.provider}): ${report.provider_error}`;
+    } else {
+      provAlert.hidden = true;
+      provAlert.textContent = "";
+    }
+
+    // Collector statuses strip
+    const collectorsPanel = $("#collector-statuses-panel");
+    const statuses = report.collector_statuses || [];
+    if (statuses.length) {
+      collectorsPanel.hidden = false;
+      const okCount = statuses.filter(
+        (c) => c.status === "live" || c.status === "mock"
+      ).length;
+      $("#collectors-status-summary").textContent =
+        `${okCount} of ${statuses.length} collectors returned data`;
+
+      $("#collector-statuses-grid").replaceChildren(
+        ...statuses.map((cs) => {
+          const st = cs.status || "mock";
+          const stClass =
+            st === "live"
+              ? "badge-ok"
+              : st === "mock"
+                ? "badge-neutral"
+                : st === "unconfigured"
+                  ? "badge-high"
+                  : "badge-critical";
+          const stIcon =
+            st === "live" ? "✓" : st === "mock" ? "•" : st === "unconfigured" ? "○" : "✕";
+
+          const children = [
+            el("div", { className: "collector-pill-top" }, [
+              el("strong", { className: "mono", textContent: cs.source }),
+              el("span", { className: `badge ${stClass}` }, [
+                el("span", { "aria-hidden": "true", textContent: stIcon }),
+                ` ${st.toUpperCase()}`,
+              ]),
+            ]),
+            el("span", {
+              className: "panel-hint",
+              textContent: `${cs.findings_count} findings · ${cs.anomalous_count} anomalous`,
+            }),
+          ];
+          if (cs.error) {
+            children.push(
+              el("p", { className: "collector-pill-error", textContent: cs.error })
+            );
+          }
+          return el("div", { className: "collector-pill" }, children);
+        })
+      );
+    } else {
+      collectorsPanel.hidden = true;
+    }
 
     // Root cause
     const confPct = Math.round((rc.confidence || 0) * 100);
@@ -530,6 +608,36 @@
       );
     } else {
       factorsWrap.hidden = true;
+    }
+
+    const refsWrap = $("#evidence-refs-wrap");
+    const refs = rc.evidence_refs || [];
+    if (refs.length) {
+      refsWrap.hidden = false;
+      $("#rca-evidence-refs").replaceChildren(
+        ...refs.map((refId) => {
+          const btn = el("button", {
+            type: "button",
+            className: "cite-chip",
+            textContent: `[${refId}]`,
+            title: `Jump to evidence ${refId}`,
+          });
+          btn.addEventListener("click", () => {
+            $("#evidence-source-filter").value = "all";
+            $("#evidence-anomalies-only").checked = false;
+            renderEvidenceTable();
+            const targetRow = document.getElementById(`ev-row-${refId}`);
+            if (targetRow) {
+              targetRow.classList.add("is-highlighted");
+              targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+              setTimeout(() => targetRow.classList.remove("is-highlighted"), 2000);
+            }
+          });
+          return btn;
+        })
+      );
+    } else {
+      refsWrap.hidden = true;
     }
 
     // Timeline
@@ -629,6 +737,8 @@
       return;
     }
 
+    const citedSet = new Set(report.root_cause?.evidence_refs || []);
+
     const rows = filtered.map((item) => {
       const statusBadge = item.anomalous
         ? el("span", { className: "badge badge-critical" }, [
@@ -640,9 +750,25 @@
             " Normal",
           ]);
 
-      const findingChildren = [
-        el("div", { className: "evidence-summary", textContent: item.summary }),
-      ];
+      const idRowChildren = [];
+      if (item.id) {
+        idRowChildren.push(
+          el("span", { className: "badge badge-neutral mono", textContent: item.id })
+        );
+        if (citedSet.has(item.id)) {
+          idRowChildren.push(
+            el("span", { className: "badge badge-action", textContent: "Cited" })
+          );
+        }
+      }
+
+      const findingChildren = [];
+      if (idRowChildren.length) {
+        findingChildren.push(el("div", { className: "evidence-id-row" }, idRowChildren));
+      }
+      findingChildren.push(
+        el("div", { className: "evidence-summary", textContent: item.summary })
+      );
 
       const hasRaw = item.raw && Object.keys(item.raw).length > 0;
       if (item.detail || hasRaw) {
@@ -663,7 +789,10 @@
 
       return el(
         "tr",
-        { className: item.anomalous ? "is-anomalous" : "" },
+        {
+          id: item.id ? `ev-row-${item.id}` : undefined,
+          className: item.anomalous ? "is-anomalous" : "",
+        },
         [
           el("th", { scope: "row", className: "mono", textContent: item.source }),
           el("td", { className: "mono", textContent: item.kind }),

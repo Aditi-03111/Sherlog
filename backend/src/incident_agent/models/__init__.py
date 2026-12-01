@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -53,6 +53,23 @@ class RemediationType(str, Enum):
     NONE = "none"
 
 
+class CollectorStatus(str, Enum):
+    LIVE = "live"
+    MOCK = "mock"
+    UNCONFIGURED = "unconfigured"
+    ERROR = "error"
+
+
+class CollectorOutcome(BaseModel):
+    """Explicit outcome of running one collector."""
+
+    source: str
+    status: CollectorStatus
+    findings_count: int = 0
+    anomalous_count: int = 0
+    error: Optional[str] = None
+
+
 class Incident(BaseModel):
     """The incident under investigation (agent input)."""
 
@@ -69,6 +86,7 @@ class Incident(BaseModel):
 class Evidence(BaseModel):
     """A single finding produced by a collector."""
 
+    id: str = Field(default_factory=lambda: _new_id("ev"))
     source: str                       # collector name, e.g. "prometheus"
     kind: EvidenceKind = EvidenceKind.OTHER
     summary: str                      # short human-readable statement
@@ -85,6 +103,8 @@ class RootCause(BaseModel):
     summary: str
     confidence: float = Field(ge=0.0, le=1.0, default=0.0)
     contributing_factors: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
+    unverified_refs: list[str] = Field(default_factory=list)
     recommended_action: RemediationType = RemediationType.INVESTIGATE
     recommendation_detail: str = ""
     risk: str = ""
@@ -107,11 +127,16 @@ class Report(BaseModel):
     id: str = Field(default_factory=lambda: _new_id("rpt"))
     incident: Incident
     generated_at: datetime = Field(default_factory=_utcnow)
+    mode: Literal["mock", "live"] = "mock"
     evidence: list[Evidence] = Field(default_factory=list)
+    collector_statuses: list[CollectorOutcome] = Field(default_factory=list)
     root_cause: RootCause
     similar_incidents: list[SimilarIncident] = Field(default_factory=list)
     timeline: list[str] = Field(default_factory=list)
     provider: str = "mock"           # which LLM produced the reasoning
+    provider_status: Literal["ok", "mock", "error", "unconfigured"] = "mock"
+    provider_error: Optional[str] = None
+    duration_ms: Optional[int] = None
     approved: bool = False           # human-in-the-loop gate
 
     def confidence_pct(self) -> int:
