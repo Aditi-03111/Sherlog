@@ -1,314 +1,233 @@
-# 🚨 Sherlog
+# Sherlog
 
-> An open-source AI agent that automatically investigates DevOps incidents by analyzing metrics, logs, Kubernetes events, deployments, and CI/CD pipelines — then identifies root causes and recommends fixes.
-
----
-
-## 🚀 Overview
-
-When production breaks, engineers manually jump between Kubernetes, Prometheus, Grafana, Loki, GitHub, Jenkins, ArgoCD, and cloud consoles to piece together what happened. It's slow, repetitive, and stressful — usually at 2am.
-
-**Sherlog** automates the first pass of that investigation. It collects evidence across your stack, reasons over it, and hands you a report with a probable root cause, a confidence score, and a recommended fix — before you've even opened Grafana.
+> AI-assisted incident investigation for cloud-native systems with telemetry-cited root cause analysis and a strict human-in-the-loop remediation gate.
 
 ---
 
+## Overview
 
+During production incidents, on-call engineers switch across Prometheus, Alertmanager, Loki, Kubernetes clusters, CI/CD logs, and commit histories while alert storms obscure the underlying fault. **Sherlog** automates the initial triage pass: it gathers telemetry across six operational sources, correlates anomalies with similar historical incidents, synthesizes a confidence-scored root cause using **Google Gemini**, links every conclusion to verifiable telemetry IDs (`ev_*`), and waits for explicit engineer sign-off before any action is authorized.
 
-## 🎯 Goal
+### Target Scope
 
-Reduce Mean Time To Resolution (MTTR) by letting AI do the initial investigation. The engineer stays in control and approves every action — the AI just gets you to "here's probably what broke" faster.
-
----
-
-
-
-## 🧠 How It Works
-
-```
-Production Alert
-      ↓
-   Planner
-      ↓
-Collect Evidence  →  Metrics · Logs · Deployments · K8s · Infra
-      ↓
-Reasoning Engine
-      ↓
-Incident Report
-      ↓
-Engineer Approval
-```
+| Dimension | Definition |
+| --- | --- |
+| **Target User** | On-call SRE or Platform Engineer triaging production service or Kubernetes alerts. |
+| **Bottleneck Addressed** | Manual correlation across dashboards, logs, alerts, pods/events, and recent deploys during initial incident triage. |
+| **Measurable Outcomes** | Investigation latency (`duration_ms`), telemetry citation precision (`valid_citations` vs `unverified_refs`), and zero unapproved system mutations. |
 
 ---
 
-
-
-## 🔍 Example
-
-**Input:**
+## Architecture & Pipeline
 
 ```
-Production API latency increased to 8 seconds.
-```
-
-**Agent automatically:**
-
-- ✅ Pulls Prometheus metrics
-- ✅ Reads Loki logs
-- ✅ Checks Kubernetes events
-- ✅ Detects recent deployments
-- ✅ Reviews GitHub commits
-- ✅ Checks Jenkins pipeline status
-- ✅ Flags failing pods
-- ✅ Identifies probable root cause
-- ✅ Suggests remediation
-
-**Sample trace:**
-
-```
-🚨 Alert Received
-   → Metrics: CPU normal, Memory normal, Latency ↑
-   → Logs: Database timeout errors
-   → Deployment: shipped 8 minutes ago
-   → Git diff: DB connection pool size changed
-   → Confidence: 94%
-   → Recommendation: Rollback
+  Incident Intake (CLI / FastAPI / Web Console)
+                        │
+                        ▼
+        ┌───────────────────────────────┐
+        │   LangGraph / Sequential      │
+        │   1. plan_node                │
+        │   2. memory_node              │
+        │   3. collect_node (6 sources) │
+        │   4. reason_node (Gemini JSON)│
+        │   5. recollect_node (<50% conf)
+        └───────────────┬───────────────┘
+                        │
+        ┌───────────────┼───────────────────┬─────────────────┐
+        ▼               ▼                   ▼                 ▼
+   Prometheus      Alertmanager            Loki          Kubernetes API
+   (PromQL p99,    (Active Firing        (Error/OOM     (Pod Restarts,
+    5xx, CPU/Mem)   Alerts v2 API)        Log Lines)     Exit 137, Events)
+                        │                                     │
+                        └───────────────┬─────────────────────┘
+                                        ▼
+                            GitHub Commits & Jenkins CI
+                                        │
+                                        ▼
+                     Cited Incident Report (Markdown / JSON)
+                                        │
+                                        ▼
+                      Human Approval Gate (Approve / Reject)
 ```
 
 ---
 
+## Core Capabilities
 
-
-## Features
-
-- 🤖 AI-driven incident investigation
-- 📈 Metrics analysis
-- 📜 Log analysis
-- ☸️ Kubernetes event analysis
-- 🚀 Deployment analysis
-- 🔄 CI/CD investigation
-- 🧠 Root cause analysis with confidence scoring
-- 📄 Auto-generated incident reports
-- ⚠️ Risk assessment before any remediation
-- 👨‍💻 Human-in-the-loop approval — nothing auto-executes
-- 📚 Incident memory (similarity matching over persisted past reports)
-- 🔬 Strict `LIVE` vs `MOCK` execution (explicit `unconfigured`/`error` statuses, zero silent synthetic fallback)
-- 🧾 Telemetry-cited root-cause reports (`ev_*` evidence references validated against collected findings)
-- 🧪 Reproducible fault-injection evaluation (`oomkill-checkout`, `db-pool-latency`, `--docker-oom`, and live Prometheus/Alertmanager/Loki Compose stack)
+- **Strict `LIVE` vs. `MOCK` Separation:** In live mode (`MOCK_MODE=false`), missing integrations surface explicit `unconfigured` or `error` statuses and failed LLM calls report explicit provider errors—synthetic data is never silently substituted.
+- **Evidence-Cited Root Cause Synthesis:** Every collected finding is assigned a deterministic ID (`ev_1`, `ev_2`, ...). Structured JSON responses from Gemini (`google-genai`, defaulting to `gemini-3.5-flash-lite`) are validated so unverified or hallucinated citation IDs are separated from verified `evidence_refs`.
+- **Multi-Source Collectors:** Queries Prometheus PromQL metrics, Alertmanager active alerts, Loki error/timeout/OOM log streams, Kubernetes pod container statuses/OOMKills/events/logs, GitHub recent commits, and Jenkins build statuses.
+- **Incident Memory & Confidence Retry:** Matches incoming alerts against persisted historical reports and triggers one automatic widened recollection pass if reasoning confidence drops below `0.50`.
+- **Human-in-the-Loop Safety Gate:** Reports always initialize with `approved=false`. Engineers review telemetry, export Markdown/JSON reports, and record approve/reject audit decisions; nothing auto-executes.
+- **Persistent Storage:** Supports SQLAlchemy (`postgresql+psycopg2` or SQLite via `DATABASE_URL`) and Redis (`REDIS_URL` with sorted-set pagination indexing), with zero-dependency in-memory fallback.
+- **Unified CRT Web Console & Terminal UI:** Terminal-styled landing page (`/`) and Incident Console (`/ui`) featuring six synchronized themes (`Phosphor`, `Amber`, `Ice`, `Magenta`, `Mono`, `Paper`), clickable `[ev_*]` citation highlighting, collector health badges, and in-UI fault-injection benchmark controls.
 
 ---
-
-
-
-## Architecture
-
-```
-                        User
-                         │
-                         ▼
-                  Incident Agent
-                         │
-        ┌────────────────┼────────────────┐
-        ▼                ▼                ▼
-    Metrics          Kubernetes          CI/CD
-        │                │                │
-  Prometheus          Events           GitHub
-  Grafana              Pods            Jenkins
-  Loki                 Nodes           ArgoCD
-        └────────────────┼────────────────┘
-                         ▼
-                AI Reasoning Engine
-                         ▼
-                  Incident Report
-```
-
----
-
-
-
-## Integrations
-
-
-| Category   | Tools                                   |
-| ---------- | --------------------------------------- |
-| Monitoring | Prometheus, Grafana, Loki, Alertmanager |
-| Kubernetes | Kubernetes API, Helm                    |
-| CI/CD      | GitHub, GitHub Actions, Jenkins, ArgoCD |
-| Cloud      | AWS, Azure, GCP                         |
-
-
----
-
-
 
 ## Tech Stack
 
-- **Language:** Python
-- **API layer:** FastAPI
-- **Agent orchestration:** LangGraph
-- **LLM:** Gemini (primary) — pluggable with OpenAI / Anthropic via a common interface
-- **K8s access:** Kubernetes Python client
-- **Data sources:** Prometheus API, Grafana API, Loki API, GitHub API
-- **Storage:** PostgreSQL, Redis
-- **Deployment:** Docker
-
-> Built LLM-agnostic on purpose — bring your own key (Gemini, OpenAI, or Anthropic) rather than being locked to one provider.
+- **Backend & API:** Python 3.10+, FastAPI, Pydantic v2, Uvicorn
+- **Orchestration:** LangGraph (with pure-Python sequential fallback)
+- **LLM Providers:** Google Gemini (`google-genai`), OpenAI, Anthropic, offline rule-based `MockProvider`
+- **Telemetry & Integrations:** `kubernetes`, `prometheus-api-client`, `httpx` (Alertmanager, Loki, GitHub, Jenkins)
+- **Storage:** SQLAlchemy (`postgresql+psycopg2` / SQLite), Redis
+- **Frontend:** Vanilla HTML/CSS/JavaScript with synchronized CRT themes
+- **Deployment:** Docker & Docker Compose
 
 ---
 
-
-
 ## Getting Started
 
-The agent runs **fully offline in mock mode** out of the box — no API key and
-no live infrastructure required. Add credentials later to point it at your real
-stack.
+Sherlog runs out of the box in offline mock mode with zero external dependencies, or in full live mode with Gemini and real observability services.
 
-### 1. Install
+### 1. Local Installation
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"          # core + test deps
-# optional extras:
-pip install -e ".[llm,integrations,orchestration,storage]"
+pip install -e ".[dev,llm,integrations,orchestration,storage]"
 ```
 
-### 2. Configure (optional)
+### 2. Configuration
 
 ```bash
 cp .env.example .env
-# Set LLM_PROVIDER=gemini and GEMINI_API_KEY=... (from https://aistudio.google.com/app/apikey)
-# then set MOCK_MODE=false to use the real LLM. Leave MOCK_MODE=true to stay offline.
 ```
 
-### 3. Run an investigation
+Edit `.env` to set `LLM_PROVIDER=gemini`, your `GEMINI_API_KEY` (from Google AI Studio), and `MOCK_MODE=false` alongside any live collector endpoints (`PROMETHEUS_URL`, `ALERTMANAGER_URL`, `LOKI_URL`, `KUBECONFIG`, `GITHUB_TOKEN`, `GITHUB_REPO`, `JENKINS_URL`). Leave `MOCK_MODE=true` for offline demos.
 
-CLI:
+### 3. CLI & API Server
+
+Run an investigation directly from the terminal:
 
 ```bash
-incident-agent "Production API latency increased to 8 seconds" --service api --severity critical
+sherlog "Production API latency increased to 8 seconds" --service api --severity critical
 ```
 
-API server:
+Start the FastAPI server and Web Console (`/` and `/ui`):
 
 ```bash
-incident-agent --serve            # or: uvicorn incident_agent.main:app --reload
-curl -X POST localhost:8000/investigate \
+sherlog --serve            # or: uvicorn incident_agent.main:app --host 0.0.0.0 --port 8000
+```
+
+Submit an investigation via `curl`:
+
+```bash
+curl -X POST http://localhost:8000/investigate \
   -H "Content-Type: application/json" \
-  -d '{"title":"Production API latency increased to 8 seconds","service":"api","severity":"critical"}'
+  -d '{"title":"Checkout 503 spike and high latency","service":"checkout","namespace":"production","severity":"critical"}'
 ```
 
-Interactive docs at `http://localhost:8000/docs`.
+---
 
-### 4. Run with Docker
+## Docker Compose Deployment
 
-Basic stack (`app` + `postgres` + `redis`):
+### Base Stack (App + PostgreSQL 16 + Redis 7)
 
 ```bash
 docker compose up -d --build --wait
 ```
 
-Full live observability stack (`MOCK_MODE=false` with real Prometheus, Alertmanager, Loki, fault-injectable `demo-service`, Postgres, and Redis):
+### Full Live Observability Stack (`MOCK_MODE=false`)
+
+Launches Sherlog connected to real **Prometheus v2.55.1**, **Alertmanager v0.28.1**, **Loki 2.9.10**, PostgreSQL 16, Redis 7, and a fault-injectable target microservice (`demo-service` on port `8081`):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d --wait
+```
+
+Trigger a live DB-pool latency fault, wait for Prometheus/Alertmanager alerts and Loki error logs, run an end-to-end live Gemini investigation, and clean up:
+
+```bash
 python3 ops/observability/verify_live_stack.py
 ```
 
-### 5. Reproducible Fault-Injection Evaluation
+Access the running services:
+- **Landing Page:** `http://localhost:8000/`
+- **Incident Console:** `http://localhost:8000/ui`
+- **OpenAPI Docs:** `http://localhost:8000/docs`
+- **Prometheus / Alertmanager / Loki / Demo Service:** `:9090`, `:9093`, `:3100`, `:8081`
 
-Run the CLI evaluator (uses `MOCK_MODE=false` across all 6 collectors + Gemini when `GEMINI_API_KEY` is set, or pass `--allow-heuristic-baseline` offline):
+---
+
+## Reproducible Fault-Injection Evaluation
+
+Run deterministic `MOCK_MODE=false` live-collector benchmarks against the local Kubernetes/Prometheus/Loki/Alertmanager/GitHub/Jenkins fault simulator (`oomkill-checkout` and `db-pool-latency`), plus an optional Docker 32 MiB OOMKill reproduction (exit code `137`):
 
 ```bash
 PYTHONPATH=backend/src python3 -m incident_agent.eval.fault_injection --scenario all --docker-oom --json
 ```
 
-### 6. Run the tests
+If running offline without a `GEMINI_API_KEY`, pass `--allow-heuristic-baseline` to keep all six collectors in `LIVE` mode while evaluating with the deterministic heuristic baseline. Benchmarks can also be run directly inside `/ui` via **Run OOMKill Eval** and **Run DB-Pool Eval**.
+
+---
+
+## Testing & Linting
 
 ```bash
 pytest -q
+ruff check . ops/observability
 ```
 
-### API endpoints
+---
 
-| Method | Path                          | Purpose                                                |
-| ------ | ----------------------------- | ------------------------------------------------------ |
-| GET    | `/health`                     | Liveness, provider/storage status, collector readiness |
-| POST   | `/investigate`                | Run an investigation, return a cited report            |
-| GET    | `/reports`                    | List stored reports (paginated)                        |
-| GET    | `/reports/{id}`               | Fetch a stored report                                  |
-| GET    | `/reports/{id}/markdown`      | Export report as Markdown                              |
-| POST   | `/reports/{id}/approval`      | Human-in-the-loop approve/reject                       |
-| GET    | `/eval/scenarios`             | List reproducible fault-injection scenarios            |
-| POST   | `/eval/run`                   | Run fault-injection benchmark & store cited report     |
+## API Reference
 
-> ⚠️ **Security note:** the API ships without authentication for local/demo use.
-> Put it behind an authenticating gateway or add auth before exposing it on a network.
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Service liveness, active mode, LLM/storage status, collector readiness |
+| `POST` | `/investigate` | Run an investigation and persist the citation-backed `Report` |
+| `GET` | `/reports` | List stored reports (`limit`, `offset` pagination) |
+| `GET` | `/reports/{id}` | Retrieve full JSON report including evidence and collector outcomes |
+| `GET` | `/reports/{id}/markdown` | Export incident report formatted as Markdown |
+| `POST` | `/reports/{id}/approval` | Record human-in-the-loop approve/reject decision and audit note |
+| `GET` | `/eval/scenarios` | List available fault-injection evaluation scenarios |
+| `POST` | `/eval/run` | Execute a live-collector fault-injection scenario and store the report |
 
-### Project layout
+> **Security Note:** The API ships without authentication for local development and evaluation. Place it behind an authenticating reverse proxy or add authentication middleware before exposing it on a shared network.
 
-```
+---
+
+## Repository Structure
+
+```text
 frontend/
-├── home.html          # Terminal-style landing page (served at /)
-├── index.html         # Incident Console UI & Eval benchmark (served at /ui)
-├── styles.css         # Console styles & theme tokens
-└── app.js             # Console API client, citation jumper, & modal logic
+├── home.html                  # CRT landing page (GET /)
+├── index.html                 # Unified Incident Console & benchmark UI (GET /ui)
+├── styles.css                 # CRT multi-theme CSS system
+└── app.js                     # Console API client, citation jumper, theme sync & modals
 
 ops/observability/
-├── demo_service.py    # Fault-injectable target microservice (Prometheus + Loki)
-├── prometheus.yml     # Scrape config (demo-service)
-├── alert_rules.yml    # SLO alerting rules (HighServiceLatency, High5xxErrorRate)
-├── alertmanager.yml   # Alertmanager routing
-└── verify_live_stack.py # End-to-end live telemetry + Gemini verification
+├── demo_service.py            # Fault-injectable service emitting Prometheus metrics & Loki logs
+├── prometheus.yml             # Prometheus scrape & alerting config
+├── alert_rules.yml            # SLO alert rules (HighServiceLatency, High5xxErrorRate)
+├── alertmanager.yml           # Alertmanager routing config
+└── verify_live_stack.py       # Live Prometheus/Alertmanager/Loki + Gemini E2E verifier
 
 backend/
-├── requirements.txt
-├── requirements-dev.txt
-├── tests/             # pytest suite
+├── requirements.txt           # Runtime & integration dependencies
+├── requirements-dev.txt       # CI/test dependencies
+├── tests/                     # Pytest suite
 └── src/incident_agent/
-    ├── config.py      # env-driven settings
-    ├── models/        # Incident, Evidence, RootCause, Report, Eval schemas
-    ├── llm/           # pluggable providers (gemini/openai/anthropic/mock) + citations
-    ├── collectors/    # prometheus, alertmanager, loki, kubernetes, github, jenkins
-    ├── agent/         # planner, memory, reasoning, LangGraph graph (+ fallback)
-    ├── eval/          # reproducible fault-injection scenarios & Docker OOM repro
-    ├── api/           # FastAPI routes
-    ├── store.py       # SQLAlchemy (Postgres/SQLite), Redis, & memory report store
-    ├── main.py        # FastAPI app & static/frontend serving
-    └── cli.py         # command-line entrypoint (`sherlog` / `incident-agent`)
+    ├── config.py              # Typed Pydantic settings & provider helpers
+    ├── models/                # Incident, Evidence, RootCause, Report, Eval schemas
+    ├── collectors/            # Prometheus, Alertmanager, Loki, Kubernetes, GitHub, Jenkins
+    ├── llm/                   # Gemini (google-genai), OpenAI, Anthropic, Mock, citation parser
+    ├── agent/                 # LangGraph / sequential orchestration, planner, similarity memory
+    ├── eval/                  # Fault-injection scenarios & Docker OOM reproduction
+    ├── api/                   # FastAPI router endpoints
+    ├── store.py               # SQLAlchemy (Postgres/SQLite), Redis, & in-memory persistence
+    ├── reporting.py           # Markdown renderer & report serializer
+    ├── main.py                # FastAPI entrypoint & static UI serving
+    └── cli.py                 # CLI entrypoint (`sherlog` / `incident-agent`)
+
+docs/
+├── SPEC.md                    # Challenge specification & working rules
+└── IMPLEMENTATION_AUDIT.md    # Phase 0 baseline audit
 ```
 
 ---
-
-
-
-## Roadmap
-
-
-| Version  | Scope                                                                               |
-| -------- | ----------------------------------------------------------------------------------- |
-| **v0.1** | Incident planner, Prometheus + Kubernetes + GitHub integration                      |
-| **v0.2** | Loki + Jenkins integration, root cause engine                                       |
-| **v0.3** | Reflection agent, incident memory, timeline generation                              |
-| **v1.0** | Multi-agent investigation, Slack/Teams/Jira integration, dashboard, incident replay |
-
-
----
-
-
-
-## Why This Project?
-
-Not another AI chatbot wrapper — this solves one specific, real operational problem: getting engineers to a probable root cause faster during an incident, without replacing their judgment.
-
----
-
-
 
 ## Contributing
 
-Contributions welcome — DevOps engineers, SREs, platform engineers, and AI engineers alike. Open an issue or PR.
-
----
-
-⭐ Star the repo if you believe AI should help engineers solve incidents — not replace them.
+Issues and pull requests are welcome. Ensure `pytest -q` and `ruff check . ops/observability` pass before submitting changes, and never commit `.env` files or API credentials.
