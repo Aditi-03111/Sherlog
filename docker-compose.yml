@@ -1,7 +1,7 @@
 services:
   app:
     build: .
-    image: veronica_protocol:latest
+    image: sherlog:latest
     ports:
       - "8000:8000"
     env_file:

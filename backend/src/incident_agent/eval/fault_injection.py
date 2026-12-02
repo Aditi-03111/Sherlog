@@ -99,7 +99,7 @@ def _build_scenarios() -> dict[str, FaultScenario]:
                         "containerStatuses": [
                             {
                                 "name": "worker",
-                                "image": "ghcr.io/veronica-org/checkout-worker:v1.4.2",
+                                "image": "ghcr.io/sherlog-demo/checkout-worker:v1.4.2",
                                 "imageID": "docker-pullable://checkout-worker@sha256:abc123",
                                 "ready": False,
                                 "started": False,
@@ -188,7 +188,7 @@ def _build_scenarios() -> dict[str, FaultScenario]:
                         "containerStatuses": [
                             {
                                 "name": "api",
-                                "image": "ghcr.io/veronica-org/api:v2.1.0",
+                                "image": "ghcr.io/sherlog-demo/api:v2.1.0",
                                 "imageID": "docker-pullable://api@sha256:def456",
                                 "ready": False,
                                 "started": True,
@@ -393,7 +393,7 @@ class FaultTelemetryServer:
             kubeconfig=self.kubeconfig_path,
             k8s_namespace=self.scenario.namespace,
             github_token="fault-test-token",
-            github_repo="veronica-org/payments",
+            github_repo="Aditi-03111/Sherlog",
             github_api_base=f"{self.base_url}/github",
             jenkins_url=f"{self.base_url}/jenkins",
         )
@@ -505,7 +505,7 @@ def trigger_docker_oom_repro() -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="veronica-eval")
+    parser = argparse.ArgumentParser(prog="sherlog-eval")
     parser.add_argument(
         "--scenario",
         default="oomkill-checkout",

@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     )
 
     # ---- App ----
-    app_name: str = "veronica_protocol"
+    app_name: str = "sherlog"
     app_env: Literal["development", "production"] = "development"
     log_level: str = "INFO"
     host: str = "0.0.0.0"

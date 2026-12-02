@@ -1,4 +1,4 @@
-# 🚨 veronica_protocol
+# 🚨 Sherlog
 
 > An open-source AI agent that automatically investigates DevOps incidents by analyzing metrics, logs, Kubernetes events, deployments, and CI/CD pipelines — then identifies root causes and recommends fixes.
 
@@ -8,7 +8,7 @@
 
 When production breaks, engineers manually jump between Kubernetes, Prometheus, Grafana, Loki, GitHub, Jenkins, ArgoCD, and cloud consoles to piece together what happened. It's slow, repetitive, and stressful — usually at 2am.
 
-**veronica_protocol** automates the first pass of that investigation. It collects evidence across your stack, reasons over it, and hands you a report with a probable root cause, a confidence score, and a recommended fix — before you've even opened Grafana.
+**Sherlog** automates the first pass of that investigation. It collects evidence across your stack, reasons over it, and hands you a report with a probable root cause, a confidence score, and a recommended fix — before you've even opened Grafana.
 
 ---
 
@@ -275,7 +275,7 @@ backend/
     ├── api/           # FastAPI routes
     ├── store.py       # SQLAlchemy (Postgres/SQLite), Redis, & memory report store
     ├── main.py        # FastAPI app & static/frontend serving
-    └── cli.py         # command-line entrypoint (`veronica_protocol` / `incident-agent`)
+    └── cli.py         # command-line entrypoint (`sherlog` / `incident-agent`)
 ```
 
 ---

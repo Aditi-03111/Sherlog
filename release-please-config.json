@@ -2,7 +2,7 @@
   "packages": {
     ".": {
       "release-type": "python",
-      "package-name": "veronica_protocol",
+      "package-name": "sherlog",
       "extra-files": [
         {
           "type": "generic",

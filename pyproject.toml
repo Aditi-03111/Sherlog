@@ -3,12 +3,12 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "veronica_protocol"
+name = "sherlog"
 version = "0.1.1"
-description = "An open-source AI agent that automatically investigates DevOps incidents and identifies root causes."
+description = "Sherlog — AI agent that automatically investigates DevOps incidents and identifies root causes."
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{ name = "veronica_protocol Contributors" }]
+authors = [{ name = "Sherlog Contributors" }]
 keywords = ["devops", "sre", "incident", "ai", "agent", "llm", "observability"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -41,14 +41,14 @@ storage = ["sqlalchemy>=2.0,<3.0", "psycopg2-binary>=2.9", "redis>=5.0"]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.6,<0.16"]
 
 [project.urls]
-Homepage = "https://github.com/Aditi-03111/Veronica_Protocol"
-Repository = "https://github.com/Aditi-03111/Veronica_Protocol"
-Issues = "https://github.com/Aditi-03111/Veronica_Protocol/issues"
-Changelog = "https://github.com/Aditi-03111/Veronica_Protocol/blob/master/CHANGELOG.md"
+Homepage = "https://github.com/Aditi-03111/Sherlog"
+Repository = "https://github.com/Aditi-03111/Sherlog"
+Issues = "https://github.com/Aditi-03111/Sherlog/issues"
+Changelog = "https://github.com/Aditi-03111/Sherlog/blob/master/CHANGELOG.md"
 
 [project.scripts]
+sherlog = "incident_agent.cli:main"
 incident-agent = "incident_agent.cli:main"
-veronica_protocol = "incident_agent.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["backend/src"]

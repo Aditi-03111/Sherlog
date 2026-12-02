@@ -15,7 +15,7 @@ from .config import get_settings
 
 
 def _resolve_frontend_dir() -> Path:
-    env_dir = os.environ.get("VERONICA_FRONTEND_DIR")
+    env_dir = os.environ.get("SHERLOG_FRONTEND_DIR")
     if env_dir:
         return Path(env_dir)
     candidates = [

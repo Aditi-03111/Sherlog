@@ -45,14 +45,14 @@ jobs:
           context: .
           push: false
           load: true
-          tags: veronica_protocol:ci
+          tags: sherlog:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Smoke test container (mock mode, no infra required)
         run: |
           docker run -d --name incident-agent-smoke \
-            -e MOCK_MODE=true -p 8000:8000 veronica_protocol:ci
+            -e MOCK_MODE=true -p 8000:8000 sherlog:ci
           for i in $(seq 1 15); do
             if curl -fsS http://localhost:8000/health; then
               echo "Service is healthy"

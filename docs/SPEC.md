@@ -1,7 +1,7 @@
-# Veronica Protocol (`veronica_protocol`) — Specification
+# Sherlog (`sherlog`) — Specification
 
 > **Event / Track:** CODERED '26 · Track 01 · Problem Statement 02 (Niveus Solutions / NTT DATA Google Cloud Business Unit)  
-> **Repository:** `Aditi-03111/Veronica_Protocol`
+> **Repository:** `Aditi-03111/Sherlog`
 
 ---
 

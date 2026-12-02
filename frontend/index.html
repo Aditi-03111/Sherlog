@@ -3,14 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark">
   <script>
     try {
+      const t = localStorage.getItem("sherlog-theme") || "phosphor";
+      if (t !== "phosphor") document.documentElement.dataset.t = t;
       document.querySelector('meta[name="color-scheme"]').content =
-        localStorage.getItem("color-scheme") ?? "light dark";
+        t === "paper" ? "light" : "dark";
     } catch (_) {}
   </script>
-  <title>veronica_protocol — Automated Incident Investigation</title>
+  <title>Sherlog — Incident Console</title>
+  <meta name="description" content="Sherlog — Automated cloud-native incident investigation and human-in-the-loop remediation console.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -20,23 +26,16 @@
     <div class="topbar-inner">
       <div class="topbar-left">
         <a href="/" class="brand" id="brand-home-link">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2 2 7l10 5 10-5-10-5Z"/>
-              <path d="m2 17 10 5 10-5"/>
-              <path d="m2 12 10 5 10-5"/>
-            </svg>
-          </span>
-          <span>
-            <span class="brand-title">veronica_protocol</span>
-            <span class="brand-subtitle">Automated RCA &amp; Human-in-the-Loop Triage</span>
-          </span>
+          <b>&gt;_</b> sherlog
         </a>
 
         <nav class="primary-nav" aria-label="Primary">
-          <a href="/" id="nav-home" class="nav-link">Home</a>
-          <a href="/ui" id="nav-console" class="nav-link" aria-current="page">Incident Console</a>
-          <a href="/docs" class="nav-link" target="_blank" rel="noopener">API Docs ↗</a>
+          <a href="/" id="nav-home" class="nav-link">[home]</a>
+          <a href="/ui" id="nav-console" class="nav-link" aria-current="page">[console]</a>
+          <a href="/#workflow" class="nav-link">[workflow]</a>
+          <a href="/#platform" class="nav-link">[collectors]</a>
+          <a href="/#modes" class="nav-link">[modes]</a>
+          <a href="/docs" class="nav-link" target="_blank" rel="noopener">[api docs ↗]</a>
         </nav>
       </div>
 
@@ -50,12 +49,9 @@
           id="theme-toggle"
           type="button"
           class="btn btn-ghost btn-sm theme-toggle"
-          aria-label="Toggle color scheme"
+          aria-label="Switch between CRT dark and Paper light theme"
         >
-          <span class="theme-icon theme-icon-dark" aria-hidden="true">☾</span>
-          <span class="theme-icon theme-icon-light" aria-hidden="true">☀</span>
-          <span class="theme-label-to-dark">Dark</span>
-          <span class="theme-label-to-light">Light</span>
+          <span id="theme-toggle-label">[paper]</span>
         </button>
       </div>
     </div>
@@ -63,235 +59,20 @@
 
   <main id="main-content" tabindex="-1">
     <!-- =================================================================== -->
-    <!-- HOME PAGE VIEW                                                      -->
-    <!-- =================================================================== -->
-    <div id="home-view" class="home-view">
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="hero-copy">
-          <span class="hero-eyebrow">
-            <span aria-hidden="true">⚡</span> AI-Powered Incident Triage · Human-in-the-Loop
-          </span>
-          <h1 id="hero-title" class="hero-title">
-            Find probable root causes before you even open Grafana.
-          </h1>
-          <p class="hero-subtitle">
-            veronica_protocol automates the first pass of production troubleshooting — collecting
-            telemetry across metrics, logs, Kubernetes events, deployments, and CI/CD pipelines to
-            deliver a confidence-scored report and risk-assessed fix.
-          </p>
-
-          <div class="hero-cta">
-            <button type="button" id="home-launch-console" class="btn btn-primary">
-              Launch Incident Console
-            </button>
-            <button type="button" id="home-run-sample" class="btn btn-secondary">
-              <span class="btn-spinner" aria-hidden="true" hidden></span>
-              <span id="home-sample-label">Run Sample Latency Investigation</span>
-            </button>
-          </div>
-
-          <p class="hero-safety">
-            <span aria-hidden="true">🛡️</span>
-            <strong>Nothing auto-executes:</strong> every recommended rollback, restart, or scale action waits for explicit engineer approval.
-          </p>
-        </div>
-
-        <div class="hero-terminal" aria-label="Sample investigation trace">
-          <div class="terminal-bar">
-            <span class="terminal-dots" aria-hidden="true">
-              <span></span><span></span><span></span>
-            </span>
-            <span class="terminal-title mono">veronica_protocol — sample trace</span>
-          </div>
-          <pre class="terminal-body"><code><span class="t-alert">🚨 Alert Received:</span> Production API latency increased to 8s
-  <span class="t-step">→ Metrics:</span>    CPU nominal, Memory nominal, p99 Latency 8.1s ↑
-  <span class="t-step">→ Logs:</span>       Database connection timeout errors spiked
-  <span class="t-step">→ Kubernetes:</span> Readiness probe latency elevated on api pods
-  <span class="t-step">→ Deployment:</span> Shipped 8 minutes ago (commit a1b2c3d)
-  <span class="t-step">→ Root Cause:</span> Recent release introduced DB pool regression
-  <span class="t-ok">→ Confidence:</span> 90% · <span class="t-ok">Recommendation:</span> ROLLBACK (Low risk)</code></pre>
-        </div>
-      </section>
-
-      <!-- Live Telemetry Strip -->
-      <section class="stats-strip" aria-label="Live agent status">
-        <article class="stat-card">
-          <span class="stat-label">Execution Mode</span>
-          <strong id="home-stat-mode" class="stat-value">Checking…</strong>
-          <span id="home-stat-mode-sub" class="stat-sub">Offline mock or live stack</span>
-        </article>
-        <article class="stat-card">
-          <span class="stat-label">Reasoning Engine</span>
-          <strong id="home-stat-provider" class="stat-value mono">—</strong>
-          <span class="stat-sub">Pluggable Gemini / OpenAI / Anthropic / Mock</span>
-        </article>
-        <article class="stat-card">
-          <span class="stat-label">Investigations Stored</span>
-          <strong id="home-stat-total" class="stat-value mono">0</strong>
-          <span id="home-stat-approved" class="stat-sub">0 approved by engineers</span>
-        </article>
-        <article class="stat-card">
-          <span class="stat-label">Safety Gate</span>
-          <strong class="stat-value">Human Approval</strong>
-          <span class="stat-sub">0 auto-executed remediations</span>
-        </article>
-      </section>
-
-      <!-- How It Works Pipeline -->
-      <section class="home-section" aria-labelledby="pipeline-heading">
-        <div class="section-head">
-          <h2 id="pipeline-heading">How the Investigation Pipeline Works</h2>
-          <p>One LangGraph / sequential pipeline powering both the CLI and FastAPI console.</p>
-        </div>
-
-        <ol class="pipeline-grid">
-          <li class="pipeline-step">
-            <span class="step-num mono" aria-hidden="true">01</span>
-            <h3>Alert Intake</h3>
-            <p>Accepts incident title, severity, service, namespace, and labels via UI, REST API, or CLI.</p>
-          </li>
-          <li class="pipeline-step">
-            <span class="step-num mono" aria-hidden="true">02</span>
-            <h3>Planner &amp; Memory</h3>
-            <p>Searches past reports for similar incidents and plans which telemetry collectors to query.</p>
-          </li>
-          <li class="pipeline-step">
-            <span class="step-num mono" aria-hidden="true">03</span>
-            <h3>Evidence Collection</h3>
-            <p>Pulls metrics, firing alerts, logs, K8s events, recent commits, and CI/CD pipeline runs.</p>
-          </li>
-          <li class="pipeline-step">
-            <span class="step-num mono" aria-hidden="true">04</span>
-            <h3>AI Reasoning Engine</h3>
-            <p>Correlates anomalies to rank probable root causes, contributing factors, confidence, and risk.</p>
-          </li>
-          <li class="pipeline-step">
-            <span class="step-num mono" aria-hidden="true">05</span>
-            <h3>Engineer Approval</h3>
-            <p>Outputs an actionable Markdown/JSON report and records explicit approve/reject sign-off.</p>
-          </li>
-        </ol>
-      </section>
-
-      <!-- Stack & Integrations + Live Recent Reports -->
-      <div class="home-two-col">
-        <section class="home-section panel" aria-labelledby="integrations-heading">
-          <div class="section-head-inline">
-            <h2 id="integrations-heading">Stack Integrations</h2>
-            <span class="panel-hint">Auto-falls back to mock data when unconfigured</span>
-          </div>
-
-          <div class="integrations-grid">
-            <div class="integration-card">
-              <h3>Monitoring &amp; Logs</h3>
-              <p>Latency, CPU/memory saturation, firing alerts, and error log bursts.</p>
-              <div class="tag-row">
-                <span class="badge badge-neutral">Prometheus</span>
-                <span class="badge badge-neutral">Alertmanager</span>
-                <span class="badge badge-neutral">Loki</span>
-              </div>
-            </div>
-
-            <div class="integration-card">
-              <h3>Kubernetes</h3>
-              <p>Pod restarts, OOMKills, readiness probes, and cluster warning events.</p>
-              <div class="tag-row">
-                <span class="badge badge-neutral">Kubernetes API</span>
-                <span class="badge badge-neutral">Pods &amp; Events</span>
-              </div>
-            </div>
-
-            <div class="integration-card">
-              <h3>CI/CD &amp; Deployments</h3>
-              <p>Recent commits, rollout diffs, and failing build or deploy jobs.</p>
-              <div class="tag-row">
-                <span class="badge badge-neutral">GitHub</span>
-                <span class="badge badge-neutral">Jenkins</span>
-              </div>
-            </div>
-
-            <div class="integration-card">
-              <h3>Pluggable LLMs</h3>
-              <p>LLM-agnostic interface with offline rule-based fallback.</p>
-              <div class="tag-row">
-                <span class="badge badge-info">Gemini</span>
-                <span class="badge badge-neutral">OpenAI</span>
-                <span class="badge badge-neutral">Anthropic</span>
-                <span class="badge badge-neutral">Mock</span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="home-section panel" aria-labelledby="home-recent-heading">
-          <div class="section-head-inline">
-            <h2 id="home-recent-heading">Recent Investigations</h2>
-            <button type="button" id="home-view-all-btn" class="btn btn-ghost btn-xs">
-              Open Console →
-            </button>
-          </div>
-
-          <div id="home-recent-list" class="home-recent-list">
-            <p class="empty-hint">No investigations run in this session yet.</p>
-          </div>
-
-          <div class="home-scenarios">
-            <span class="presets-label">Try a scenario in the Console:</span>
-            <div class="preset-chips">
-              <button
-                type="button"
-                class="chip home-scenario-btn"
-                data-preset-title="Production API latency increased to 8 seconds"
-                data-preset-service="api"
-                data-preset-namespace="production"
-                data-preset-severity="critical"
-                data-preset-description="p99 checkout latency jumped from 180ms to 8.1s right after the latest release."
-              >API Latency Spike</button>
-              <button
-                type="button"
-                class="chip home-scenario-btn"
-                data-preset-title="Checkout pods entering CrashLoopBackOff with OOMKilled"
-                data-preset-service="checkout-worker"
-                data-preset-namespace="payments"
-                data-preset-severity="high"
-                data-preset-description="Kubernetes restarted checkout-worker pods 6 times in 10 minutes with exit code 137."
-              >Pod OOMKilled</button>
-              <button
-                type="button"
-                class="chip home-scenario-btn"
-                data-preset-title="Elevated 502 Bad Gateway responses on ingress"
-                data-preset-service="edge-gateway"
-                data-preset-namespace="ingress"
-                data-preset-severity="high"
-                data-preset-description="Users report intermittent 502 errors after deployment rollover."
-              >Ingress 502 Errors</button>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <footer class="home-footer">
-        <span>veronica_protocol · Automated Incident Investigation</span>
-        <div class="footer-links">
-          <a href="/health" target="_blank" rel="noopener">GET /health</a>
-          <a href="/reports" target="_blank" rel="noopener">GET /reports</a>
-          <a href="/docs" target="_blank" rel="noopener">OpenAPI /docs</a>
-        </div>
-      </footer>
-    </div>
-
-    <!-- =================================================================== -->
     <!-- INCIDENT CONSOLE WORKSPACE VIEW                                     -->
     <!-- =================================================================== -->
     <div id="console-view" class="workspace">
       <aside class="sidebar" aria-label="Investigation controls and report history">
         <section class="panel" aria-labelledby="investigate-heading">
           <div class="panel-header">
-            <h1 id="investigate-heading" class="panel-title">New Investigation</h1>
-            <span class="panel-hint">Collects evidence &amp; proposes remediation</span>
+            <div>
+              <span class="sec-eyebrow">// 01 — ALERT INTAKE</span>
+              <h1 id="investigate-heading" class="panel-title">New Investigation</h1>
+            </div>
+            <span class="panel-hint">Human-gated RCA</span>
           </div>
 
-          <div class="presets" aria-label="Quick incident presets">
+          <div class="presets">
             <span class="presets-label">Quick scenarios:</span>
             <div class="preset-chips">
               <button
@@ -398,7 +179,7 @@
                   type="text"
                   id="incident-service"
                   name="service"
-                  placeholder="e.g. api"
+                  placeholder="e.g. checkout"
                   autocorrect="off"
                   autocapitalize="none"
                   spellcheck="false"
@@ -475,9 +256,12 @@
 
         <section class="panel history-panel" aria-labelledby="history-heading">
           <div class="panel-header">
-            <div class="history-title-row">
-              <h2 id="history-heading" class="panel-title">Recent Reports</h2>
-              <span id="history-count" class="count-badge">0</span>
+            <div>
+              <span class="sec-eyebrow">// 02 — MEMORY STORE</span>
+              <div class="history-title-row">
+                <h2 id="history-heading" class="panel-title">Recent Reports</h2>
+                <span id="history-count" class="count-badge">0</span>
+              </div>
             </div>
             <button type="button" id="refresh-reports-btn" class="btn btn-ghost btn-xs" aria-label="Refresh report history">
               Refresh
@@ -509,9 +293,10 @@
       </aside>
 
       <section class="main-panel" aria-label="Incident report viewer">
-        <section id="empty-state" class="panel empty-state">
+        <section id="empty-state" class="panel panel-grid-bg empty-state">
+          <div class="empty-state-badge">SHERLOG://CONSOLE.READY</div>
           <div class="empty-state-icon" aria-hidden="true">
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="11" cy="11" r="8"/>
               <path d="m21 21-4.3-4.3"/>
               <path d="M11 8v3"/>
@@ -520,9 +305,9 @@
           </div>
           <h2>Ready to investigate an incident</h2>
           <p>
-            Submit an alert on the left or choose a quick scenario. The agent will gather
-            telemetry across Prometheus, Alertmanager, Loki, Kubernetes, GitHub, and Jenkins,
-            then synthesize a root cause report for your review.
+            Submit an alert on the left, launch a live fault-injection benchmark, or open a saved report.
+            Sherlog queries Prometheus, Alertmanager, Loki, Kubernetes, GitHub, and Jenkins,
+            then synthesizes a citation-backed root cause report.
           </p>
           <p class="safety-note">
             <strong>Human-in-the-loop safety:</strong> Nothing auto-executes — every proposed remediation requires explicit engineer approval.
@@ -530,7 +315,7 @@
         </section>
 
         <article id="report-view" class="report-view" hidden aria-live="polite">
-          <header class="panel report-header">
+          <header class="panel panel-grid-bg report-header">
             <div class="report-header-top">
               <div class="report-badges" id="report-badges"></div>
               <div class="report-actions">
@@ -555,7 +340,10 @@
 
           <section id="collector-statuses-panel" class="panel collector-panel" aria-labelledby="collectors-status-heading" hidden>
             <div class="collector-panel-header">
-              <h3 id="collectors-status-heading" class="section-heading">Collector Status</h3>
+              <div>
+                <span class="sec-eyebrow">// 03 — COLLECTOR TELEMETRY</span>
+                <h3 id="collectors-status-heading" class="section-heading">Collector Status</h3>
+              </div>
               <span id="collectors-status-summary" class="panel-hint"></span>
             </div>
             <div id="collector-statuses-grid" class="collector-grid"></div>
@@ -564,6 +352,7 @@
           <section class="panel rca-card" aria-labelledby="rca-heading">
             <div class="rca-top">
               <div>
+                <span class="sec-eyebrow">// 04 — ROOT CAUSE SYNTHESIS</span>
                 <h3 id="rca-heading" class="section-heading">Root Cause Analysis</h3>
                 <p id="rca-summary" class="rca-summary"></p>
               </div>
@@ -602,11 +391,13 @@
 
           <div class="two-col-cards">
             <section class="panel" aria-labelledby="timeline-heading">
+              <span class="sec-eyebrow">// 05 — PIPELINE TRACE</span>
               <h3 id="timeline-heading" class="section-heading">Investigation Timeline</h3>
               <ol id="report-timeline" class="timeline-list"></ol>
             </section>
 
             <section class="panel" aria-labelledby="similar-heading">
+              <span class="sec-eyebrow">// 06 — SIMILAR INCIDENTS</span>
               <h3 id="similar-heading" class="section-heading">Similar Past Incidents</h3>
               <div id="similar-list" class="similar-list"></div>
             </section>
@@ -615,6 +406,7 @@
           <section class="panel evidence-panel" aria-labelledby="evidence-caption">
             <div class="evidence-header">
               <div>
+                <span class="sec-eyebrow">// 07 — TELEMETRY LEDGER</span>
                 <h3 id="evidence-caption" class="section-heading">Collected Evidence</h3>
                 <span id="evidence-summary-count" class="panel-hint"></span>
               </div>
@@ -649,6 +441,29 @@
       </section>
     </div>
   </main>
+
+  <footer class="console-footer">
+    <div class="console-footer-inner">
+      <span>&gt;_ sherlog — automated incident investigation · human approval required</span>
+      <div class="footer-links">
+        <a href="/">[home]</a>
+        <a href="/health" target="_blank" rel="noopener">[GET /health]</a>
+        <a href="/eval/scenarios" target="_blank" rel="noopener">[GET /eval/scenarios]</a>
+        <a href="/docs" target="_blank" rel="noopener">[OpenAPI /docs]</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Synchronized CRT Theme Bar (matches landing page) -->
+  <div id="th">
+    <span class="l">THEME:</span>
+    <button type="button" class="on" data-t="phosphor"><i style="background:#6dff8a"></i>Phosphor</button>
+    <button type="button" data-t="amber"><i style="background:#ffa53d"></i>Amber</button>
+    <button type="button" data-t="ice"><i style="background:#5cc3ff"></i>Ice</button>
+    <button type="button" data-t="magenta"><i style="background:#ff3fb4"></i>Magenta</button>
+    <button type="button" data-t="mono"><i style="background:#f2f2f2"></i>Mono</button>
+    <button type="button" data-t="paper"><i style="border:1px solid #888"></i>Paper</button>
+  </div>
 
   <!-- Human-in-the-loop Approval Modal -->
   <dialog id="approval-dialog" closedby="any" aria-labelledby="approval-dialog-title">

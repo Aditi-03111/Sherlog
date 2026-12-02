@@ -1,4 +1,4 @@
-# Implementation Audit — `veronica_protocol` (Phase 0)
+# Implementation Audit — `Sherlog` (`sherlog`, Phase 0)
 
 **Date:** 2026-12-02  
 **Audited Commit:** `5d125d4` (`master` / `origin/master`)  
@@ -82,7 +82,7 @@ Verified directly by inspecting `.venv/bin/pip list`, shell environment variable
 - **Works:**
   - FastAPI routes `/health`, `/investigate`, `/reports`, `/reports/{id}`, `/reports/{id}/markdown`, `/reports/{id}/approval`, `/ui`, `/`.
   - CRT-terminal homepage (`frontend/home.html` at `/`) and accessible Incident Console (`frontend/index.html`, `styles.css`, `app.js` at `/ui`).
-  - CLI (`veronica_protocol` / `incident-agent`) runs offline investigations and writes Markdown reports.
+  - CLI (`sherlog` / `incident-agent`) runs offline investigations and writes Markdown reports.
 - **Gaps:**
   - `GET /health` does not report collector readiness/configuration status or whether `google-genai` / `kubernetes` / `langgraph` SDKs are actually installed.
   - `POST /investigate` and `frontend/app.js` have no per-collector live status/error banner (only the generic `evidence` table), so if a live collector fails or is unconfigured in LIVE mode, the UI has no dedicated collector-status breakdown.
@@ -110,6 +110,6 @@ Fix in this exact order across upcoming phases:
    - Upgrade live collectors (`kubernetes.py`, `prometheus.py`, `loki.py`, `alertmanager.py`, `github.py`) so `KubernetesCollector._collect_live` collects pod statuses, container `OOMKilled`/exit codes, restart counts, pod logs/events; `LokiCollector._collect_live` returns actual matched log lines; `PrometheusCollector._collect_live` scopes queries by `service`/`namespace`.
    - Install `kubernetes`, `prometheus-api-client`, and `langgraph` in `.venv` (and verify LangGraph path runs directly, not just fallback).
 4. **P0-4: Reproducible Fault-Injection Test & Measurable Outcome Harness**
-   - Build a deterministic, reproducible fault-injection test + evaluation script (working against real `docker compose` / `kubectl` / `kind` when available, plus a realistic local fault-injected HTTP/K8s test harness for automated CI) that triggers the target cloud-native fault, runs `veronica_protocol`, verifies cited telemetry evidence + human approval gate, and records real measured Time-to-Root-Cause and citation accuracy.
+   - Build a deterministic, reproducible fault-injection test + evaluation script (working against real `docker compose` / `kubectl` / `kind` when available, plus a realistic local fault-injected HTTP/K8s test harness for automated CI) that triggers the target cloud-native fault, runs `sherlog`, verifies cited telemetry evidence + human approval gate, and records real measured Time-to-Root-Cause and citation accuracy.
 5. **P0-5: Surface Collector & Provider Statuses in API & Frontend Console**
    - Add `collector_statuses` and `mode`/`provider_status` to `Report` and `/health`, and display explicit live/error/skipped collector badges in `frontend/index.html` / `frontend/app.js` so failures in LIVE mode are immediately visible to the on-call engineer.

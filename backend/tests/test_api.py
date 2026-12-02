@@ -28,7 +28,7 @@ def test_health(client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["app"] == "veronica_protocol"
+    assert body["app"] == "sherlog"
     assert body["mock_mode"] is True
     assert body["llm_provider"] == "mock"
 
@@ -131,7 +131,7 @@ def test_ui_and_static_assets(client):
     ui = client.get("/ui")
     assert ui.status_code == 200
     assert "text/html" in ui.headers["content-type"]
-    assert "veronica_protocol" in ui.text
+    assert "Sherlog" in ui.text
     assert 'id="console-view"' in ui.text
     assert 'id="collector-statuses-panel"' in ui.text
     assert 'id="evidence-refs-wrap"' in ui.text
@@ -140,7 +140,7 @@ def test_ui_and_static_assets(client):
     browser_root = client.get("/", headers={"Accept": "text/html,application/xhtml+xml"})
     assert browser_root.status_code == 200
     assert "text/html" in browser_root.headers["content-type"]
-    assert "veronica_protocol" in browser_root.text
+    assert "Sherlog" in browser_root.text
     assert 'id="cv"' in browser_root.text
     assert "Investigate incidents from the" in browser_root.text
 

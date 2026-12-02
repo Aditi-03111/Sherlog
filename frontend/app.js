@@ -1,4 +1,4 @@
-/* veronica_protocol — Frontend Console Logic */
+/* Sherlog — Frontend Console Logic */
 
 (() => {
   "use strict";
@@ -106,54 +106,73 @@
   }
 
   // -------------------------------------------------------------------------
-  // Color Scheme Toggle (Modern Web Guidance: two-state toggle + storage sync)
+  // Synchronized CRT Theme Switcher (matches home.html 6 themes via sherlog-theme)
   // -------------------------------------------------------------------------
   function initThemeToggle() {
     const meta = document.querySelector('meta[name="color-scheme"]');
     const toggleBtn = $("#theme-toggle");
-    const mql = window.matchMedia("(prefers-color-scheme: dark)");
+    const toggleLabel = $("#theme-toggle-label");
+    const themeBtns = Array.from(document.querySelectorAll("#th button[data-t]"));
+    let lastDarkTheme = "phosphor";
 
-    const systemScheme = () => (mql.matches ? "dark" : "light");
-    const currentScheme = () => {
-      const content = meta.getAttribute("content");
-      if (content === "light" || content === "dark") return content;
-      return systemScheme();
-    };
-
-    const updateButtonA11y = () => {
-      const active = currentScheme();
-      toggleBtn.setAttribute(
-        "aria-label",
-        active === "dark" ? "Switch to light theme" : "Switch to dark theme"
-      );
-    };
-
-    toggleBtn.addEventListener("click", () => {
-      const target = currentScheme() === "dark" ? "light" : "dark";
-      const sys = systemScheme();
+    const currentTheme = () => {
       try {
-        if (target === sys) {
-          localStorage.removeItem("color-scheme");
-          meta.setAttribute("content", "light dark");
-        } else {
-          localStorage.setItem("color-scheme", target);
-          meta.setAttribute("content", target);
-        }
+        return localStorage.getItem("sherlog-theme") || "phosphor";
       } catch (_) {
-        meta.setAttribute("content", target === sys ? "light dark" : target);
+        return document.documentElement.dataset.t || "phosphor";
       }
-      updateButtonA11y();
+    };
+
+    const applyTheme = (theme) => {
+      const next = theme || "phosphor";
+      if (next !== "paper") lastDarkTheme = next;
+
+      if (next === "phosphor") {
+        document.documentElement.removeAttribute("data-t");
+      } else {
+        document.documentElement.dataset.t = next;
+      }
+
+      if (meta) {
+        meta.setAttribute("content", next === "paper" ? "light" : "dark");
+      }
+
+      themeBtns.forEach((btn) => {
+        btn.classList.toggle("on", btn.dataset.t === next);
+      });
+
+      if (toggleBtn && toggleLabel) {
+        const isPaper = next === "paper";
+        toggleLabel.textContent = isPaper ? `[${lastDarkTheme}]` : "[paper]";
+        toggleBtn.setAttribute(
+          "aria-label",
+          isPaper ? `Switch to dark ${lastDarkTheme} CRT theme` : "Switch to light Paper theme"
+        );
+      }
+
+      try {
+        localStorage.setItem("sherlog-theme", next);
+      } catch (_) {}
+    };
+
+    themeBtns.forEach((btn) => {
+      btn.addEventListener("click", () => applyTheme(btn.dataset.t));
     });
 
-    mql.addEventListener("change", updateButtonA11y);
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", () => {
+        const active = currentTheme();
+        applyTheme(active === "paper" ? lastDarkTheme : "paper");
+      });
+    }
+
     window.addEventListener("storage", (e) => {
-      if (e.key === "color-scheme") {
-        meta.setAttribute("content", e.newValue ?? "light dark");
-        updateButtonA11y();
+      if (e.key === "sherlog-theme") {
+        applyTheme(e.newValue || "phosphor");
       }
     });
 
-    updateButtonA11y();
+    applyTheme(currentTheme());
   }
 
   // -------------------------------------------------------------------------
