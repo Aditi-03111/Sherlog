@@ -1,0 +1,20 @@
+groups:
+  - name: veronica_protocol_slo
+    rules:
+      - alert: HighServiceLatency
+        expr: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[1m])) by (le, service, namespace)) > 1.0
+        for: 2s
+        labels:
+          severity: critical
+        annotations:
+          summary: "p99 request latency above 1.0s SLO"
+          description: "Service {{ $labels.service }} in namespace {{ $labels.namespace }} exceeded 1.0s p99 latency."
+
+      - alert: High5xxErrorRate
+        expr: sum(rate(http_requests_total{status=~"5.."}[1m])) by (service, namespace) > 0.05
+        for: 2s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Elevated HTTP 5xx error rate"
+          description: "Service {{ $labels.service }} in namespace {{ $labels.namespace }} is returning 5xx responses."
