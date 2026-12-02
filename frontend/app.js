@@ -1086,6 +1086,52 @@
     $("#evidence-anomalies-only").addEventListener("change", renderEvidenceTable);
   }
 
+  function initEvalRunner() {
+    const buttons = Array.from(document.querySelectorAll(".chip-eval"));
+    const summaryEl = $("#eval-metrics-summary");
+    if (!buttons.length || !summaryEl) return;
+
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const scenario = btn.dataset.evalScenario;
+        if (!scenario) return;
+        buttons.forEach((b) => {
+          b.disabled = true;
+        });
+        summaryEl.hidden = false;
+        summaryEl.textContent = `Running live fault-injection scenario '${scenario}'…`;
+        clearFormFeedback();
+
+        try {
+          const res = await apiFetch("/eval/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scenario, allow_heuristic_baseline: true }),
+          });
+          const pct = Math.round((res.citation_precision || 0) * 100);
+          summaryEl.textContent =
+            `${res.scenario}: ${res.live_collectors}/${res.total_collectors} live collectors · ` +
+            `${res.duration_ms} ms · citations ${pct}% (${res.valid_citations} valid, ` +
+            `${res.unverified_citations} unverified) · action=${res.recommended_action.toUpperCase()} ` +
+            `(${res.action_matched ? "matched" : "unmatched"}) · human gate=${res.human_gate_preserved ? "preserved" : "bypassed"}`;
+          renderReport(res.report);
+          await loadReports(0);
+          showFormFeedback(
+            `Fault-injection benchmark complete (${res.report.id}).`,
+            "success"
+          );
+        } catch (err) {
+          summaryEl.textContent = `Benchmark failed: ${err.message}`;
+          showFormFeedback(`Benchmark failed: ${err.message}`, "error");
+        } finally {
+          buttons.forEach((b) => {
+            b.disabled = false;
+          });
+        }
+      });
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Boot
   // -------------------------------------------------------------------------
@@ -1101,6 +1147,7 @@
     initApprovalDialog();
     initPreviewDialog();
     initFiltersAndHistory();
+    initEvalRunner();
     loadHealth();
     await loadReports(0);
 

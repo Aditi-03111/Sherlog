@@ -40,9 +40,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          # Minimal offline set: covers app + full test suite (mock mode).
-          # Heavy optional SDKs (kubernetes, google-generativeai, ...) are
-          # lazily imported and not needed to run the tests.
+          # Covers the app and full test suite (mock + live-harness tests).
           pip install -r backend/requirements-dev.txt
           pip install -e . --no-deps
 

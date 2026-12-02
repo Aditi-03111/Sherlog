@@ -1927,6 +1927,34 @@ dialog::backdrop {
   background: var(--brand-soft);
 }
 
+.eval-bench {
+  margin-block-end: 1rem;
+  padding-block-end: 0.9rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.chip-eval {
+  border-color: var(--brand);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.chip-eval:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.eval-metrics-summary {
+  margin: 0.55rem 0 0;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+
 /* Forced Colors Mode support */
 @media (forced-colors: active) {
   .panel,

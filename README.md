@@ -90,7 +90,10 @@ Production API latency increased to 8 seconds.
 - 📄 Auto-generated incident reports
 - ⚠️ Risk assessment before any remediation
 - 👨‍💻 Human-in-the-loop approval — nothing auto-executes
-- 📚 Incident memory *(planned)*
+- 📚 Incident memory (similarity matching over persisted past reports)
+- 🔬 Strict `LIVE` vs `MOCK` execution (explicit `unconfigured`/`error` statuses, zero silent synthetic fallback)
+- 🧾 Telemetry-cited root-cause reports (`ev_*` evidence references validated against collected findings)
+- 🧪 Reproducible fault-injection evaluation (`oomkill-checkout`, `db-pool-latency`, `--docker-oom`, and live Prometheus/Alertmanager/Loki Compose stack)
 
 ---
 
@@ -199,11 +202,28 @@ Interactive docs at `http://localhost:8000/docs`.
 
 ### 4. Run with Docker
 
+Basic stack (`app` + `postgres` + `redis`):
+
 ```bash
-docker compose up --build         # app + postgres + redis
+docker compose up -d --build --wait
 ```
 
-### 5. Run the tests
+Full live observability stack (`MOCK_MODE=false` with real Prometheus, Alertmanager, Loki, fault-injectable `demo-service`, Postgres, and Redis):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d --wait
+python3 ops/observability/verify_live_stack.py
+```
+
+### 5. Reproducible Fault-Injection Evaluation
+
+Run the CLI evaluator (uses `MOCK_MODE=false` across all 6 collectors + Gemini when `GEMINI_API_KEY` is set, or pass `--allow-heuristic-baseline` offline):
+
+```bash
+PYTHONPATH=backend/src python3 -m incident_agent.eval.fault_injection --scenario all --docker-oom --json
+```
+
+### 6. Run the tests
 
 ```bash
 pytest -q
@@ -211,12 +231,16 @@ pytest -q
 
 ### API endpoints
 
-| Method | Path                          | Purpose                                  |
-| ------ | ----------------------------- | ---------------------------------------- |
-| GET    | `/health`                     | Liveness + active LLM provider           |
-| POST   | `/investigate`                | Run an investigation, return a report    |
-| GET    | `/reports/{id}`               | Fetch a stored report                    |
-| POST   | `/reports/{id}/approval`      | Human-in-the-loop approve/reject         |
+| Method | Path                          | Purpose                                                |
+| ------ | ----------------------------- | ------------------------------------------------------ |
+| GET    | `/health`                     | Liveness, provider/storage status, collector readiness |
+| POST   | `/investigate`                | Run an investigation, return a cited report            |
+| GET    | `/reports`                    | List stored reports (paginated)                        |
+| GET    | `/reports/{id}`               | Fetch a stored report                                  |
+| GET    | `/reports/{id}/markdown`      | Export report as Markdown                              |
+| POST   | `/reports/{id}/approval`      | Human-in-the-loop approve/reject                       |
+| GET    | `/eval/scenarios`             | List reproducible fault-injection scenarios            |
+| POST   | `/eval/run`                   | Run fault-injection benchmark & store cited report     |
 
 > ⚠️ **Security note:** the API ships without authentication for local/demo use.
 > Put it behind an authenticating gateway or add auth before exposing it on a network.
@@ -226,24 +250,32 @@ pytest -q
 ```
 frontend/
 ├── home.html          # Terminal-style landing page (served at /)
-├── index.html         # Incident Console UI (served at /ui)
+├── index.html         # Incident Console UI & Eval benchmark (served at /ui)
 ├── styles.css         # Console styles & theme tokens
-└── app.js             # Console API client & modal/table logic
+└── app.js             # Console API client, citation jumper, & modal logic
+
+ops/observability/
+├── demo_service.py    # Fault-injectable target microservice (Prometheus + Loki)
+├── prometheus.yml     # Scrape config (demo-service)
+├── alert_rules.yml    # SLO alerting rules (HighServiceLatency, High5xxErrorRate)
+├── alertmanager.yml   # Alertmanager routing
+└── verify_live_stack.py # End-to-end live telemetry + Gemini verification
 
 backend/
 ├── requirements.txt
 ├── requirements-dev.txt
 ├── tests/             # pytest suite
 └── src/incident_agent/
-    ├── config.py      # env-driven settings (mock-mode fallbacks)
-    ├── models/        # Incident, Evidence, RootCause, Report schemas
-    ├── llm/           # pluggable providers (gemini/openai/anthropic/mock) + factory
-    ├── collectors/    # prometheus, loki, kubernetes, github, jenkins (+ mock data)
-    ├── agent/         # planner, reasoning, LangGraph graph (+ pure-python fallback)
+    ├── config.py      # env-driven settings
+    ├── models/        # Incident, Evidence, RootCause, Report, Eval schemas
+    ├── llm/           # pluggable providers (gemini/openai/anthropic/mock) + citations
+    ├── collectors/    # prometheus, alertmanager, loki, kubernetes, github, jenkins
+    ├── agent/         # planner, memory, reasoning, LangGraph graph (+ fallback)
+    ├── eval/          # reproducible fault-injection scenarios & Docker OOM repro
     ├── api/           # FastAPI routes
-    ├── store.py       # in-memory / redis report store
+    ├── store.py       # SQLAlchemy (Postgres/SQLite), Redis, & memory report store
     ├── main.py        # FastAPI app & static/frontend serving
-    └── cli.py         # command-line entrypoint
+    └── cli.py         # command-line entrypoint (`veronica_protocol` / `incident-agent`)
 ```
 
 ---

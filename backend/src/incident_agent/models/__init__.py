@@ -188,3 +188,41 @@ class ReportListResponse(BaseModel):
     limit: int
     offset: int
     items: list[ReportSummary] = Field(default_factory=list)
+
+
+class EvalScenarioInfo(BaseModel):
+    name: str
+    title: str
+    service: str
+    namespace: str
+    severity: Severity
+    expected_actions: list[str] = Field(default_factory=list)
+
+
+class EvalRunRequest(BaseModel):
+    scenario: str = Field("oomkill-checkout", description="Fault-injection scenario name")
+    allow_heuristic_baseline: bool = Field(
+        True,
+        description="Use offline MockProvider when no LLM API key is configured; keep live collectors active.",
+    )
+
+
+class EvalRunResponse(BaseModel):
+    scenario: str
+    mode: str
+    provider: str
+    provider_status: str
+    provider_error: Optional[str] = None
+    duration_ms: int
+    live_collectors: int
+    total_collectors: int
+    evidence_count: int
+    anomalous_count: int
+    valid_citations: int
+    unverified_citations: int
+    citation_precision: float
+    recommended_action: str
+    expected_actions: list[str] = Field(default_factory=list)
+    action_matched: bool
+    human_gate_preserved: bool
+    report: Report

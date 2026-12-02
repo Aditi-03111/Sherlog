@@ -41,10 +41,10 @@ storage = ["sqlalchemy>=2.0,<3.0", "psycopg2-binary>=2.9", "redis>=5.0"]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.6,<0.16"]
 
 [project.urls]
-Homepage = "https://github.com/NotHarshhaa/devops-incident-agent"
-Repository = "https://github.com/NotHarshhaa/devops-incident-agent"
-Issues = "https://github.com/NotHarshhaa/devops-incident-agent/issues"
-Changelog = "https://github.com/NotHarshhaa/devops-incident-agent/blob/main/README.md#roadmap"
+Homepage = "https://github.com/Aditi-03111/Veronica_Protocol"
+Repository = "https://github.com/Aditi-03111/Veronica_Protocol"
+Issues = "https://github.com/Aditi-03111/Veronica_Protocol/issues"
+Changelog = "https://github.com/Aditi-03111/Veronica_Protocol/blob/master/CHANGELOG.md"
 
 [project.scripts]
 incident-agent = "incident_agent.cli:main"

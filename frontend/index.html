@@ -324,6 +324,23 @@
             </div>
           </div>
 
+          <div class="eval-bench">
+            <span class="presets-label">Live fault-injection benchmark:</span>
+            <div class="preset-chips">
+              <button
+                type="button"
+                class="chip chip-eval"
+                data-eval-scenario="oomkill-checkout"
+              >Run OOMKill Eval</button>
+              <button
+                type="button"
+                class="chip chip-eval"
+                data-eval-scenario="db-pool-latency"
+              >Run DB-Pool Eval</button>
+            </div>
+            <p id="eval-metrics-summary" class="eval-metrics-summary" hidden></p>
+          </div>
+
           <form id="investigate-form" class="investigate-form" aria-labelledby="investigate-heading" novalidate>
             <div class="field">
               <label for="incident-title">

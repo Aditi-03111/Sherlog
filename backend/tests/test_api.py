@@ -200,3 +200,36 @@ def test_settings_ignores_docker_compose_comment_only_values(monkeypatch):
     s = Settings(mock_mode=False)
     assert s.prometheus_url is None
     assert s.llm_model is None
+
+
+def test_eval_scenarios_and_run_endpoint(client, monkeypatch):
+    from incident_agent.config import get_settings
+
+    monkeypatch.setenv("MOCK_MODE", "true")
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+
+    scenarios_resp = client.get("/eval/scenarios")
+    assert scenarios_resp.status_code == 200
+    names = [item["name"] for item in scenarios_resp.json()]
+    assert "oomkill-checkout" in names
+    assert "db-pool-latency" in names
+
+    run_resp = client.post(
+        "/eval/run",
+        json={"scenario": "oomkill-checkout", "allow_heuristic_baseline": True},
+    )
+    assert run_resp.status_code == 200
+    body = run_resp.json()
+    assert body["mode"] == "live"
+    assert body["live_collectors"] == 6
+    assert body["citation_precision"] == 1.0
+    assert body["human_gate_preserved"] is True
+    assert body["report"]["id"].startswith("rpt_")
+
+    stored = client.get(f"/reports/{body['report']['id']}")
+    assert stored.status_code == 200
+
+    missing = client.post("/eval/run", json={"scenario": "no-such-fault"})
+    assert missing.status_code == 404

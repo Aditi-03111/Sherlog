@@ -8,8 +8,12 @@ from fastapi.responses import PlainTextResponse
 from ..agent import run_investigation
 from ..collectors import build_collectors
 from ..config import get_settings
+from ..eval.fault_injection import SCENARIOS, evaluate_scenario
 from ..models import (
     ApprovalRequest,
+    EvalRunRequest,
+    EvalRunResponse,
+    EvalScenarioInfo,
     Incident,
     InvestigateRequest,
     Report,
@@ -115,3 +119,54 @@ def approve_report(report_id: str, req: ApprovalRequest) -> Report:
         )
     store.save(report)
     return report
+
+
+@router.get("/eval/scenarios", response_model=list[EvalScenarioInfo], tags=["evaluation"])
+def list_eval_scenarios() -> list[EvalScenarioInfo]:
+    """List reproducible fault-injection evaluation scenarios."""
+    return [
+        EvalScenarioInfo(
+            name=s.name,
+            title=s.title,
+            service=s.service,
+            namespace=s.namespace,
+            severity=s.severity,
+            expected_actions=[a.value for a in s.expected_actions],
+        )
+        for s in SCENARIOS.values()
+    ]
+
+
+@router.post("/eval/run", response_model=EvalRunResponse, tags=["evaluation"])
+def run_eval_scenario(req: EvalRunRequest) -> EvalRunResponse:
+    """Trigger a reproducible fault-injection scenario in LIVE collector mode."""
+    if req.scenario not in SCENARIOS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown scenario '{req.scenario}'. Available: {list(SCENARIOS)}",
+        )
+    res = evaluate_scenario(
+        req.scenario,
+        allow_heuristic_baseline=req.allow_heuristic_baseline,
+    )
+    get_store().save(res.report)
+    return EvalRunResponse(
+        scenario=res.scenario,
+        mode=res.mode,
+        provider=res.provider,
+        provider_status=res.provider_status,
+        provider_error=res.provider_error,
+        duration_ms=res.duration_ms,
+        live_collectors=res.live_collectors,
+        total_collectors=res.total_collectors,
+        evidence_count=res.evidence_count,
+        anomalous_count=res.anomalous_count,
+        valid_citations=res.valid_citations,
+        unverified_citations=res.unverified_citations,
+        citation_precision=res.citation_precision,
+        recommended_action=res.recommended_action,
+        expected_actions=res.expected_actions,
+        action_matched=res.action_matched,
+        human_gate_preserved=res.human_gate_preserved,
+        report=res.report,
+    )
