@@ -2,10 +2,14 @@
 .gitignore
 .venv
 venv
+build
+*.egg-info
 __pycache__
 *.pyc
 .pytest_cache
+.ruff_cache
 .env
+*.env
 tests
 *.md
 !README.md

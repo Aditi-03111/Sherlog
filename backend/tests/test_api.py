@@ -190,3 +190,13 @@ def test_investigate_live_mode_surfaces_unconfigured_statuses(client, monkeypatc
     assert health["mock_mode"] is False
     assert health["provider_issue"] is not None
     assert health["collectors_available"]["prometheus"] is False
+
+
+def test_settings_ignores_docker_compose_comment_only_values(monkeypatch):
+    from incident_agent.config import Settings
+
+    monkeypatch.setenv("PROMETHEUS_URL", "# e.g. http://localhost:9090")
+    monkeypatch.setenv("LLM_MODEL", "   ")
+    s = Settings(mock_mode=False)
+    assert s.prometheus_url is None
+    assert s.llm_model is None

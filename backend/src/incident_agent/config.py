@@ -10,6 +10,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal, Optional
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LLMProviderName = Literal["gemini", "openai", "anthropic", "mock"]
@@ -76,6 +77,34 @@ class Settings(BaseSettings):
     # ---- Storage ----
     database_url: Optional[str] = None
     redis_url: Optional[str] = None
+
+    @field_validator(
+        "llm_model",
+        "gemini_api_key",
+        "openai_api_key",
+        "anthropic_api_key",
+        "prometheus_url",
+        "alertmanager_url",
+        "loki_url",
+        "kubeconfig",
+        "github_token",
+        "github_repo",
+        "jenkins_url",
+        "jenkins_user",
+        "jenkins_token",
+        "database_url",
+        "redis_url",
+        mode="before",
+    )
+    @classmethod
+    def _clean_optional_env_str(cls, value: Optional[str]) -> Optional[str]:
+        """Treat blank values or Docker Compose comment-only values as unset."""
+        if not isinstance(value, str):
+            return value
+        stripped = value.strip()
+        if not stripped or stripped.startswith("#"):
+            return None
+        return stripped
 
     # ------------------------------------------------------------------ #
     # Derived helpers
