@@ -6,6 +6,7 @@ from ..config import Settings, get_settings
 from .alertmanager import AlertmanagerCollector
 from .base import Collector
 from .github import GitHubCollector
+from .jaeger import JaegerTraceCollector
 from .jenkins import JenkinsCollector
 from .kubernetes import KubernetesCollector
 from .loki import LokiCollector
@@ -16,6 +17,7 @@ COLLECTOR_CLASSES: list[type[Collector]] = [
     PrometheusCollector,
     AlertmanagerCollector,
     LokiCollector,
+    JaegerTraceCollector,
     KubernetesCollector,
     GitHubCollector,
     JenkinsCollector,
@@ -32,6 +34,7 @@ __all__ = [
     "PrometheusCollector",
     "AlertmanagerCollector",
     "LokiCollector",
+    "JaegerTraceCollector",
     "KubernetesCollector",
     "GitHubCollector",
     "JenkinsCollector",

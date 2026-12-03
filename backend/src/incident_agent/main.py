@@ -15,7 +15,7 @@ from .config import get_settings
 
 
 def _resolve_frontend_dir() -> Path:
-    env_dir = os.environ.get("SHERLOG_FRONTEND_DIR")
+    env_dir = os.environ.get("AEGIS_FRONTEND_DIR") or os.environ.get("SHERLOG_FRONTEND_DIR")
     if env_dir:
         return Path(env_dir)
     candidates = [
@@ -38,10 +38,10 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version=__version__,
         description=(
-            "An AI agent that investigates DevOps incidents across metrics, "
-            "logs, Kubernetes, deployments and CI/CD, then reports a probable "
-            "root cause with a recommended fix. Human approval required — "
-            "nothing auto-executes."
+            "AEGIS — Evidence-Grounded Root-Cause Intelligence for Cloud-Native Systems. "
+            "Investigates metrics, logs, OpenTelemetry traces, Kubernetes rollouts, "
+            "and deployments; validates fixes with ML-selected regression tests; "
+            "and enforces human-controlled remediation approval."
         ),
     )
     app.include_router(router)

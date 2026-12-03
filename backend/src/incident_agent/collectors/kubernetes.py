@@ -73,6 +73,13 @@ class KubernetesCollector(Collector):
 
         for pod in pods:
             pod_name = pod.metadata.name
+            pod_labels = getattr(pod.metadata, "labels", None) or {}
+            pod_service = (
+                pod_labels.get("service")
+                or pod_labels.get("app")
+                or pod_labels.get("app.kubernetes.io/name")
+                or incident.service
+            )
             if getattr(pod.status, "phase", None) == "Running":
                 running += 1
 
@@ -143,6 +150,7 @@ class KubernetesCollector(Collector):
                         Evidence(
                             source=self.name,
                             kind=EvidenceKind.K8S_EVENT,
+                            service=pod_service,
                             summary=(
                                 f"Pod '{pod_name}' ({cs.name}) hit {reason} "
                                 f"(restarts={restarts}, exit_code={exit_code})."
@@ -201,6 +209,137 @@ class KubernetesCollector(Collector):
                     )
                 )
         except Exception:  # noqa: BLE001 - pod inspection still succeeds if events RBAC differs
+            pass
+
+        # Collect Kubernetes Deployment / ReplicaSet rollout history (AppsV1Api)
+        try:
+            apps_v1 = client.AppsV1Api()
+            deployments_resp = apps_v1.list_namespaced_deployment(namespace=namespace)
+            rs_resp = apps_v1.list_namespaced_replica_set(namespace=namespace)
+            deployments = list(getattr(deployments_resp, "items", []) or [])
+            replica_sets = list(getattr(rs_resp, "items", []) or [])
+
+            for dep in deployments:
+                dep_meta = getattr(dep, "metadata", None)
+                dep_name = getattr(dep_meta, "name", None) or "unknown"
+                dep_ann = getattr(dep_meta, "annotations", None) or {}
+                dep_labels = getattr(dep_meta, "labels", None) or {}
+                dep_service = (
+                    dep_labels.get("service")
+                    or dep_labels.get("app")
+                    or dep_name
+                )
+                revision = dep_ann.get("deployment.kubernetes.io/revision")
+                change_cause = dep_ann.get("kubernetes.io/change-cause")
+
+                # Find ReplicaSets owned by or matching this deployment, sorted newest first.
+                matching_rs = [
+                    rs
+                    for rs in replica_sets
+                    if (getattr(getattr(rs, "metadata", None), "name", "") or "").startswith(
+                        f"{dep_name}-"
+                    )
+                ]
+                matching_rs.sort(
+                    key=lambda r: int(
+                        (getattr(getattr(r, "metadata", None), "annotations", None) or {}).get(
+                            "deployment.kubernetes.io/revision", "0"
+                        )
+                        or "0"
+                    ),
+                    reverse=True,
+                )
+
+                deployed_at = None
+                images: list[str] = []
+                config_changes: list[str] = []
+                if matching_rs:
+                    latest_rs = matching_rs[0]
+                    rs_meta = getattr(latest_rs, "metadata", None)
+                    rs_ts = getattr(rs_meta, "creation_timestamp", None)
+                    if rs_ts is not None:
+                        deployed_at = rs_ts.isoformat() if hasattr(rs_ts, "isoformat") else str(rs_ts)
+                    if not revision:
+                        revision = (getattr(rs_meta, "annotations", None) or {}).get(
+                            "deployment.kubernetes.io/revision"
+                        )
+                    containers = (
+                        getattr(
+                            getattr(getattr(latest_rs, "spec", None), "template", None),
+                            "spec",
+                            None,
+                        )
+                    )
+                    latest_containers = getattr(containers, "containers", None) or []
+                    images = [getattr(c, "image", "") for c in latest_containers if getattr(c, "image", None)]
+
+                    if len(matching_rs) > 1:
+                        prev_spec = getattr(
+                            getattr(getattr(matching_rs[1], "spec", None), "template", None),
+                            "spec",
+                            None,
+                        )
+                        prev_containers = getattr(prev_spec, "containers", None) or []
+                        prev_images = [
+                            getattr(c, "image", "")
+                            for c in prev_containers
+                            if getattr(c, "image", None)
+                        ]
+                        if prev_images and images and prev_images != images:
+                            config_changes.append(
+                                f"image updated: {', '.join(prev_images)} -> {', '.join(images)}"
+                            )
+                        # Compare container memory/cpu limits if present
+                        for c_new, c_old in zip(latest_containers, prev_containers, strict=False):
+                            new_lim = getattr(getattr(c_new, "resources", None), "limits", None)
+                            old_lim = getattr(getattr(c_old, "resources", None), "limits", None)
+                            if new_lim != old_lim:
+                                config_changes.append(
+                                    f"limits({getattr(c_new, 'name', 'app')}): {old_lim} -> {new_lim}"
+                                )
+
+                svc_matches = bool(
+                    incident.service
+                    and incident.service.lower() in str(dep_service).lower()
+                )
+                evidence.append(
+                    Evidence(
+                        source=self.name,
+                        kind=EvidenceKind.DEPLOYMENT,
+                        service=dep_service,
+                        summary=(
+                            f"K8s rollout Deployment/{dep_name} rev={revision or '?'} "
+                            f"({', '.join(images) if images else 'image n/a'})"
+                        ),
+                        detail=(
+                            "; ".join(
+                                part
+                                for part in [
+                                    f"deployed_at={deployed_at}" if deployed_at else None,
+                                    f"change_cause={change_cause}" if change_cause else None,
+                                    *config_changes,
+                                ]
+                                if part
+                            )
+                            or None
+                        ),
+                        severity=Severity.HIGH if svc_matches else Severity.INFO,
+                        anomalous=svc_matches,
+                        raw={
+                            "deployment_id": f"k8s:{namespace}/{dep_name}",
+                            "deployment": dep_name,
+                            "namespace": namespace,
+                            "rollout_revision": str(revision) if revision is not None else None,
+                            "deployed_at": deployed_at,
+                            "change_cause": change_cause,
+                            "images": images,
+                            "config_changes": config_changes,
+                            "affected_services": [dep_service],
+                            "rollout_history_count": len(matching_rs),
+                        },
+                    )
+                )
+        except Exception:  # noqa: BLE001 - rollout history optional if AppsV1Api unavailable
             pass
 
         summary_anomalous = crashloop > 0 or oom_killed > 0

@@ -16,8 +16,8 @@ def test_fault_injection_oomkill_live_collectors_and_metrics():
     )
 
     assert res.mode == "live"
-    assert res.live_collectors == 6
-    assert res.total_collectors == 6
+    assert res.live_collectors == 7
+    assert res.total_collectors == 7
     assert res.evidence_count >= 7
     assert res.anomalous_count >= 4
     assert res.valid_citations >= 1
@@ -66,7 +66,7 @@ def test_fault_injection_db_pool_latency_with_gemini_provider(monkeypatch):
     assert res.mode == "live"
     assert res.provider == "gemini"
     assert res.provider_status == "ok"
-    assert res.live_collectors == 6
+    assert res.live_collectors == 7
     assert res.valid_citations == 2
     assert res.unverified_citations == 0
     assert res.citation_precision == 1.0

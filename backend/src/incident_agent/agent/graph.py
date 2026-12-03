@@ -2,7 +2,7 @@
 
 Wires the investigation steps together:
 
-    plan -> memory -> collect -> reason -> [low confidence? -> collect -> reason] -> report
+    plan -> memory -> collect -> reason -> [low confidence? -> recollect -> collect -> reason] -> report
 
 Uses **LangGraph** when it is installed, and transparently falls back to a
 dependency-free sequential runner otherwise. Both paths execute the exact
@@ -11,10 +11,12 @@ same node functions and produce an identical :class:`Report`.
 
 from __future__ import annotations
 
+import inspect
 import time
 from datetime import timezone
 
 from ..collectors import build_collectors
+from ..collectors.jaeger import extract_trace_summary
 from ..config import Settings, get_settings
 from ..llm import build_llm
 from ..models import (
@@ -26,7 +28,9 @@ from ..models import (
     Report,
     RootCause,
 )
+from ..security import collect_runtime_secrets, redact_secrets
 from ..store import get_store
+from .correlation import correlate_changes
 from .memory import find_similar_incidents
 from .planner import make_plan
 from .state import AgentState
@@ -51,14 +55,20 @@ def _fmt_ts(dt) -> str:
 def plan_node(state: AgentState, settings: Settings) -> AgentState:
     incident: Incident = state["incident"]
     plan = make_plan(incident, settings)
-    timeline = state.get("timeline", [])
+    timeline = list(state.get("timeline", []))
     timeline.append(f"{_fmt_ts(incident.created_at)} 🚨 Alert received: {incident.title}")
-    return {**state, "plan": plan, "timeline": timeline}
+    return {
+        **state,
+        "plan": plan,
+        "timeline": timeline,
+        "lookback_minutes": state.get("lookback_minutes", 15),
+        "recollection_triggered": state.get("recollection_triggered", False),
+    }
 
 
 def memory_node(state: AgentState, settings: Settings) -> AgentState:
     incident: Incident = state["incident"]
-    timeline = state.get("timeline", [])
+    timeline = list(state.get("timeline", []))
     try:
         similar = find_similar_incidents(incident, get_store())
     except Exception:  # noqa: BLE001 - memory lookup never blocks an investigation
@@ -76,13 +86,34 @@ def memory_node(state: AgentState, settings: Settings) -> AgentState:
 
 def collect_node(state: AgentState, settings: Settings) -> AgentState:
     incident: Incident = state["incident"]
-    evidence: list[Evidence] = list(state.get("evidence", []))
+    existing_evidence: list[Evidence] = list(state.get("evidence", []))
+    existing_fingerprints = {
+        ev.fingerprint for ev in existing_evidence if ev.fingerprint
+    }
     statuses: list[CollectorOutcome] = []
-    timeline = state.get("timeline", [])
-    recollecting = bool(evidence)
+    timeline = list(state.get("timeline", []))
+    recollecting = bool(state.get("recollection_triggered", False) or existing_evidence)
+    lookback_minutes = int(state.get("lookback_minutes", 15))
+
+    newly_added: list[Evidence] = []
     for collector in build_collectors(settings):
-        items, outcome = collector.collect_with_status(incident)
-        evidence.extend(items)
+        items, outcome = collector.collect_with_status(
+            incident, lookback_minutes=lookback_minutes
+        )
+        if recollecting and not settings.mock_mode:
+            # Avoid duplicating identical live findings across widened passes.
+            deduped = [
+                ev
+                for ev in items
+                if not ev.fingerprint or ev.fingerprint not in existing_fingerprints
+            ]
+            for ev in deduped:
+                if ev.fingerprint:
+                    existing_fingerprints.add(ev.fingerprint)
+            newly_added.extend(deduped)
+        else:
+            newly_added.extend(items)
+
         statuses.append(outcome)
         prefix = "→ (re-collect) " if recollecting else "→ "
         if outcome.status in (CollectorStatus.UNCONFIGURED, CollectorStatus.ERROR):
@@ -94,8 +125,14 @@ def collect_node(state: AgentState, settings: Settings) -> AgentState:
                 f"{prefix}{collector.name} ({outcome.status.value}): "
                 f"{outcome.findings_count} findings, {outcome.anomalous_count} anomalous"
             )
-    for idx, ev in enumerate(evidence, 1):
-        ev.id = f"ev_{idx}"
+
+    # Preserve existing IDs on earlier evidence items; assign sequential IDs to new items.
+    next_idx = len(existing_evidence) + 1
+    for ev in newly_added:
+        ev.id = f"ev_{next_idx}"
+        next_idx += 1
+
+    evidence = existing_evidence + newly_added
 
     return {
         **state,
@@ -105,44 +142,107 @@ def collect_node(state: AgentState, settings: Settings) -> AgentState:
     }
 
 
+def correlate_node(state: AgentState, settings: Settings) -> AgentState:
+    """Synthesize trace topology and change-aware temporal correlation."""
+    incident: Incident = state["incident"]
+    evidence = list(state.get("evidence", []))
+    statuses = list(state.get("collector_statuses", []))
+    timeline = list(state.get("timeline", []))
+
+    trace_summary = extract_trace_summary(evidence, statuses)
+    attribution = correlate_changes(
+        incident,
+        evidence,
+        collector_statuses=statuses,
+        trace_summary=trace_summary,
+    )
+    timeline.append(f"→ correlation: {attribution.summary}")
+    if trace_summary.total_traces:
+        timeline.append(
+            f"→ traces: {trace_summary.total_traces} trace(s), "
+            f"{trace_summary.error_traces} errored, "
+            f"max_span={trace_summary.slowest_span_ms}ms, "
+            f"max_db={trace_summary.max_db_latency_ms}ms"
+        )
+    return {
+        **state,
+        "evidence": evidence,
+        "trace_summary": trace_summary,
+        "change_attribution": attribution,
+        "timeline": timeline,
+    }
+
+
 def reason_node(state: AgentState, settings: Settings) -> AgentState:
     incident: Incident = state["incident"]
     evidence = state.get("evidence", [])
+    collector_statuses = state.get("collector_statuses", [])
     similar_incidents = state.get("similar_incidents", [])
-    timeline = state.get("timeline", [])
+    trace_summary = state.get("trace_summary")
+    change_attribution = state.get("change_attribution")
+    timeline = list(state.get("timeline", []))
+    secrets = collect_runtime_secrets(settings)
 
-    # Keep reason_root_cause imported/used cleanly when mock_mode is enabled
-    # or when build_llm has been monkeypatched in tests.
+    # Keep build_llm monkeypatching working cleanly in tests.
     issue = None if build_llm is not _DEFAULT_BUILD_LLM else settings.provider_issue()
     if issue is not None:
         provider_name = settings.llm_provider
         provider_status = "unconfigured"
-        provider_error = issue
-        anomalous_factors = [e.summary for e in evidence if e.anomalous]
+        provider_error = redact_secrets(issue, secrets)
+        anomalous_factors = [f"[{e.id}] {e.summary}" for e in evidence if e.anomalous]
         root_cause = RootCause(
-            summary=issue,
+            summary=provider_error,
             confidence=0.0,
             contributing_factors=anomalous_factors,
+            insufficient_evidence=True,
+            uncertainty_notes=[provider_error],
             recommended_action=RemediationType.INVESTIGATE,
             recommendation_detail=(
                 f"Set an API key for '{provider_name}' in .env or switch to MOCK_MODE=true."
             ),
             risk="N/A — automated reasoning did not run.",
         )
-        timeline.append(f"→ reasoning UNCONFIGURED ({provider_name}): {issue}")
+        timeline.append(f"→ reasoning UNCONFIGURED ({provider_name}): {provider_error}")
         return {
             **state,
             "root_cause": root_cause,
             "provider": provider_name,
             "provider_status": provider_status,
             "provider_error": provider_error,
+            "provider_error_kind": "unconfigured",
+            "llm_usage": None,
             "timeline": timeline,
         }
 
     llm = build_llm(settings)
+    analyze_kwargs = {
+        "similar_incidents": similar_incidents,
+        "collector_statuses": collector_statuses,
+        "trace_summary": trace_summary,
+        "change_attribution": change_attribution,
+    }
+    try:
+        sig = inspect.signature(llm.analyze_with_status)
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if not has_var_kw:
+            analyze_kwargs = {
+                k: v for k, v in analyze_kwargs.items() if k in sig.parameters
+            }
+    except (TypeError, ValueError):
+        pass
+
     root_cause, provider_name, provider_status, provider_error = llm.analyze_with_status(
-        incident, evidence, similar_incidents=similar_incidents
+        incident,
+        evidence,
+        **analyze_kwargs,
     )
+    if provider_error:
+        provider_error = redact_secrets(provider_error, secrets)
+    error_kind = getattr(llm, "last_error_kind", None) if provider_status == "error" else None
+    llm_usage = getattr(llm, "last_usage", None)
+
     if provider_status == "error":
         timeline.append(f"→ reasoning ERROR ({provider_name}): {provider_error}")
     else:
@@ -157,6 +257,8 @@ def reason_node(state: AgentState, settings: Settings) -> AgentState:
         "provider": provider_name,
         "provider_status": provider_status,
         "provider_error": provider_error,
+        "provider_error_kind": error_kind,
+        "llm_usage": llm_usage,
         "timeline": timeline,
     }
 
@@ -172,14 +274,22 @@ def _needs_recollection(state: AgentState) -> bool:
 
 
 def recollect_node(state: AgentState, settings: Settings) -> AgentState:
-    """Bump the retry counter and note why we're gathering more evidence."""
-    timeline = state.get("timeline", [])
+    """Widen lookback window, bump retry counter, and note why we re-collect."""
+    timeline = list(state.get("timeline", []))
     root_cause = state["root_cause"]
+    widened_lookback = max(60, int(state.get("lookback_minutes", 15)) * 4)
     timeline.append(
         f"→ confidence {round(root_cause.confidence * 100)}% below "
-        f"{round(LOW_CONFIDENCE_THRESHOLD * 100)}% threshold — re-collecting evidence"
+        f"{round(LOW_CONFIDENCE_THRESHOLD * 100)}% threshold — re-collecting evidence "
+        f"(lookback={widened_lookback}m)"
     )
-    return {**state, "recollect_count": state.get("recollect_count", 0) + 1, "timeline": timeline}
+    return {
+        **state,
+        "recollect_count": state.get("recollect_count", 0) + 1,
+        "lookback_minutes": widened_lookback,
+        "recollection_triggered": True,
+        "timeline": timeline,
+    }
 
 
 # --------------------------------------------------------------------- #
@@ -192,13 +302,15 @@ def _run_with_langgraph(initial: AgentState, settings: Settings) -> AgentState:
     graph.add_node("plan", lambda s: plan_node(s, settings))
     graph.add_node("memory", lambda s: memory_node(s, settings))
     graph.add_node("collect", lambda s: collect_node(s, settings))
+    graph.add_node("correlate", lambda s: correlate_node(s, settings))
     graph.add_node("reason", lambda s: reason_node(s, settings))
     graph.add_node("recollect", lambda s: recollect_node(s, settings))
 
     graph.add_edge(START, "plan")
     graph.add_edge("plan", "memory")
     graph.add_edge("memory", "collect")
-    graph.add_edge("collect", "reason")
+    graph.add_edge("collect", "correlate")
+    graph.add_edge("correlate", "reason")
     graph.add_conditional_edges(
         "reason",
         lambda s: "recollect" if _needs_recollection(s) else "done",
@@ -214,10 +326,12 @@ def _run_sequential(initial: AgentState, settings: Settings) -> AgentState:
     state = plan_node(initial, settings)
     state = memory_node(state, settings)
     state = collect_node(state, settings)
+    state = correlate_node(state, settings)
     state = reason_node(state, settings)
     if _needs_recollection(state):
         state = recollect_node(state, settings)
         state = collect_node(state, settings)
+        state = correlate_node(state, settings)
         state = reason_node(state, settings)
     return state
 
@@ -243,7 +357,7 @@ def run_investigation(
         state = _run_sequential(initial, settings)
 
     duration_ms = round((time.perf_counter() - started) * 1000)
-    timeline = state.get("timeline", [])
+    timeline = list(state.get("timeline", []))
     timeline.append(f"(orchestrator: {ran_with})")
 
     return Report(
@@ -257,5 +371,11 @@ def run_investigation(
         provider=state.get("provider", "mock"),
         provider_status=state.get("provider_status", "mock"),
         provider_error=state.get("provider_error"),
+        provider_error_kind=state.get("provider_error_kind"),
+        llm_usage=state.get("llm_usage"),
+        lookback_minutes=int(state.get("lookback_minutes", 15)),
+        recollection_triggered=bool(state.get("recollection_triggered", False)),
+        trace_summary=state.get("trace_summary"),
+        change_attribution=state.get("change_attribution"),
         duration_ms=duration_ms,
     )

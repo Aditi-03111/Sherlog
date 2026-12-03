@@ -6,14 +6,14 @@
   <meta name="color-scheme" content="dark">
   <script>
     try {
-      const t = localStorage.getItem("sherlog-theme") || "phosphor";
+      const t = localStorage.getItem("aegis-theme") || localStorage.getItem("sherlog-theme") || "phosphor";
       if (t !== "phosphor") document.documentElement.dataset.t = t;
       document.querySelector('meta[name="color-scheme"]').content =
         t === "paper" ? "light" : "dark";
     } catch (_) {}
   </script>
-  <title>Sherlog — Incident Console</title>
-  <meta name="description" content="Sherlog — Automated cloud-native incident investigation and human-in-the-loop remediation console.">
+  <title>AEGIS — SRE Incident Workbench</title>
+  <meta name="description" content="AEGIS (Veronica Protocol) — Evidence-grounded root-cause investigation, ML regression validation, and human-controlled remediation workbench.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -26,14 +26,14 @@
     <div class="topbar-inner">
       <div class="topbar-left">
         <a href="/" class="brand" id="brand-home-link">
-          <b>&gt;_</b> sherlog
+          <b>&gt;_</b> aegis
         </a>
 
         <nav class="primary-nav" aria-label="Primary">
           <a href="/" id="nav-home" class="nav-link">[home]</a>
-          <a href="/ui" id="nav-console" class="nav-link" aria-current="page">[console]</a>
+          <a href="/ui" id="nav-console" class="nav-link" aria-current="page">[workbench]</a>
           <a href="/#workflow" class="nav-link">[workflow]</a>
-          <a href="/#platform" class="nav-link">[collectors]</a>
+          <a href="/#platform" class="nav-link">[modules]</a>
           <a href="/#modes" class="nav-link">[modes]</a>
           <a href="/docs" class="nav-link" target="_blank" rel="noopener">[api docs ↗]</a>
         </nav>
@@ -42,7 +42,7 @@
       <div class="topbar-actions">
         <div id="health-pill" class="health-pill" role="status" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="health-text">Checking agent…</span>
+          <span id="health-text">Checking AEGIS…</span>
         </div>
 
         <button
@@ -58,9 +58,6 @@
   </header>
 
   <main id="main-content" tabindex="-1">
-    <!-- =================================================================== -->
-    <!-- INCIDENT CONSOLE WORKSPACE VIEW                                     -->
-    <!-- =================================================================== -->
     <div id="console-view" class="workspace">
       <aside class="sidebar" aria-label="Investigation controls and report history">
         <section class="panel" aria-labelledby="investigate-heading">
@@ -69,7 +66,7 @@
               <span class="sec-eyebrow">// 01 — ALERT INTAKE</span>
               <h1 id="investigate-heading" class="panel-title">New Investigation</h1>
             </div>
-            <span class="panel-hint">Human-gated RCA</span>
+            <span class="panel-hint">AEGIS Workbench</span>
           </div>
 
           <div class="presets">
@@ -96,12 +93,12 @@
               <button
                 type="button"
                 class="chip console-preset-btn"
-                data-preset-title="Elevated 502 Bad Gateway responses on ingress"
-                data-preset-service="edge-gateway"
-                data-preset-namespace="ingress"
-                data-preset-severity="high"
-                data-preset-description="Users report intermittent 502 errors after deployment rollover."
-              >Ingress 502 Errors</button>
+                data-preset-title="Payment service latency regression after pool config change"
+                data-preset-service="payment-service"
+                data-preset-namespace="payments"
+                data-preset-severity="critical"
+                data-preset-description="Downstream database spans timing out on connection acquisition."
+              >Payment Regression</button>
             </div>
           </div>
 
@@ -257,7 +254,7 @@
         <section class="panel history-panel" aria-labelledby="history-heading">
           <div class="panel-header">
             <div>
-              <span class="sec-eyebrow">// 02 — MEMORY STORE</span>
+              <span class="sec-eyebrow">// 02 — INCIDENT STORE</span>
               <div class="history-title-row">
                 <h2 id="history-heading" class="panel-title">Recent Reports</h2>
                 <span id="history-count" class="count-badge">0</span>
@@ -292,9 +289,9 @@
         </section>
       </aside>
 
-      <section class="main-panel" aria-label="Incident report viewer">
+      <section class="main-panel" aria-label="AEGIS SRE Workbench">
         <section id="empty-state" class="panel panel-grid-bg empty-state">
-          <div class="empty-state-badge">SHERLOG://CONSOLE.READY</div>
+          <div class="empty-state-badge">AEGIS://WORKBENCH.READY</div>
           <div class="empty-state-icon" aria-hidden="true">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="11" cy="11" r="8"/>
@@ -303,14 +300,15 @@
               <path d="M11 14h.01"/>
             </svg>
           </div>
-          <h2>Ready to investigate an incident</h2>
+          <h2>AEGIS SRE Workbench</h2>
           <p>
-            Submit an alert on the left, launch a live fault-injection benchmark, or open a saved report.
-            Sherlog queries Prometheus, Alertmanager, Loki, Kubernetes, GitHub, and Jenkins,
-            then synthesizes a citation-backed root cause report.
+            Submit an incident alert, run a live fault-injection benchmark, or open a saved report.
+            AEGIS integrates <strong>Aegis Investigate</strong> (metrics, logs, Jaeger traces &amp; change correlation),
+            <strong>Aegis Validate</strong> (ML regression test selection &amp; isolated execution), and
+            <strong>Aegis Remediate</strong> (config diffs, dry-run preview &amp; human approval gate).
           </p>
           <p class="safety-note">
-            <strong>Human-in-the-loop safety:</strong> Nothing auto-executes — every proposed remediation requires explicit engineer approval.
+            <strong>Human-in-the-loop safety:</strong> Zero autonomous mutations — rejected or unapproved remediations never execute.
           </p>
         </section>
 
@@ -338,104 +336,414 @@
             <div id="provider-alert" class="form-feedback error provider-alert" role="alert" hidden></div>
           </header>
 
-          <section id="collector-statuses-panel" class="panel collector-panel" aria-labelledby="collectors-status-heading" hidden>
-            <div class="collector-panel-header">
-              <div>
-                <span class="sec-eyebrow">// 03 — COLLECTOR TELEMETRY</span>
-                <h3 id="collectors-status-heading" class="section-heading">Collector Status</h3>
-              </div>
-              <span id="collectors-status-summary" class="panel-hint"></span>
-            </div>
-            <div id="collector-statuses-grid" class="collector-grid"></div>
-          </section>
-
-          <section class="panel rca-card" aria-labelledby="rca-heading">
-            <div class="rca-top">
-              <div>
-                <span class="sec-eyebrow">// 04 — ROOT CAUSE SYNTHESIS</span>
-                <h3 id="rca-heading" class="section-heading">Root Cause Analysis</h3>
-                <p id="rca-summary" class="rca-summary"></p>
-              </div>
-              <div class="confidence-box">
-                <span class="confidence-label">Confidence</span>
-                <span id="rca-confidence-value" class="confidence-value">0%</span>
-                <progress id="rca-confidence-bar" max="100" value="0"></progress>
-              </div>
-            </div>
-
-            <div class="rca-grid">
-              <div class="rca-box">
-                <h4>Recommended Action</h4>
-                <div class="action-line">
-                  <span id="rca-action-badge" class="badge badge-action"></span>
-                </div>
-                <p id="rca-recommendation-detail" class="rca-detail"></p>
-              </div>
-
-              <div class="rca-box">
-                <h4>Risk Assessment</h4>
-                <p id="rca-risk" class="rca-detail"></p>
-              </div>
-            </div>
-
-            <div id="factors-wrap" class="factors-wrap" hidden>
-              <h4>Contributing Factors</h4>
-              <ul id="rca-factors" class="factors-list"></ul>
-            </div>
-
-            <div id="evidence-refs-wrap" class="factors-wrap" hidden>
-              <h4>Cited Telemetry Evidence</h4>
-              <div id="rca-evidence-refs" class="cited-refs-list"></div>
-            </div>
-          </section>
-
-          <div class="two-col-cards">
-            <section class="panel" aria-labelledby="timeline-heading">
-              <span class="sec-eyebrow">// 05 — PIPELINE TRACE</span>
-              <h3 id="timeline-heading" class="section-heading">Investigation Timeline</h3>
-              <ol id="report-timeline" class="timeline-list"></ol>
-            </section>
-
-            <section class="panel" aria-labelledby="similar-heading">
-              <span class="sec-eyebrow">// 06 — SIMILAR INCIDENTS</span>
-              <h3 id="similar-heading" class="section-heading">Similar Past Incidents</h3>
-              <div id="similar-list" class="similar-list"></div>
-            </section>
+          <!-- Three Integrated Modules Switcher -->
+          <div class="workbench-tabs" role="tablist" aria-label="AEGIS Workbench Modules">
+            <button
+              type="button"
+              id="tab-investigate"
+              class="workbench-tab is-active"
+              role="tab"
+              aria-selected="true"
+              aria-controls="workbench-investigate"
+              data-workbench-tab="investigate"
+            >
+              <span>01 · Aegis Investigate</span>
+              <span id="tab-badge-investigate" class="badge badge-neutral">RCA</span>
+            </button>
+            <button
+              type="button"
+              id="tab-validate"
+              class="workbench-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="workbench-validate"
+              data-workbench-tab="validate"
+            >
+              <span>02 · Aegis Validate</span>
+              <span id="tab-badge-validate" class="badge badge-neutral">NOT RUN</span>
+            </button>
+            <button
+              type="button"
+              id="tab-remediate"
+              class="workbench-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="workbench-remediate"
+              data-workbench-tab="remediate"
+            >
+              <span>03 · Aegis Remediate</span>
+              <span id="tab-badge-remediate" class="badge badge-neutral">PENDING</span>
+            </button>
           </div>
 
-          <section class="panel evidence-panel" aria-labelledby="evidence-caption">
-            <div class="evidence-header">
-              <div>
-                <span class="sec-eyebrow">// 07 — TELEMETRY LEDGER</span>
-                <h3 id="evidence-caption" class="section-heading">Collected Evidence</h3>
-                <span id="evidence-summary-count" class="panel-hint"></span>
+          <!-- =============================================================== -->
+          <!-- SECTION 1: AEGIS INVESTIGATE                                    -->
+          <!-- =============================================================== -->
+          <section
+            id="workbench-investigate"
+            class="workbench-section"
+            role="tabpanel"
+            aria-labelledby="tab-investigate"
+          >
+            <section id="collector-statuses-panel" class="panel collector-panel" aria-labelledby="collectors-status-heading" hidden>
+              <div class="collector-panel-header">
+                <div>
+                  <span class="sec-eyebrow">// 01.1 — COLLECTOR TELEMETRY</span>
+                  <h3 id="collectors-status-heading" class="section-heading">Collector Status</h3>
+                </div>
+                <span id="collectors-status-summary" class="panel-hint"></span>
               </div>
-              <search class="evidence-controls">
-                <label for="evidence-source-filter" class="visually-hidden">Filter by source</label>
-                <select id="evidence-source-filter">
-                  <option value="all">All sources</option>
-                </select>
-                <label class="checkbox-inline">
-                  <input type="checkbox" id="evidence-anomalies-only">
-                  <span>Anomalies only</span>
-                </label>
-              </search>
+              <div id="collector-statuses-grid" class="collector-grid"></div>
+            </section>
+
+            <section class="panel rca-card" aria-labelledby="rca-heading">
+              <div class="rca-top">
+                <div>
+                  <span class="sec-eyebrow">// 01.2 — EVIDENCE-GROUNDED ROOT CAUSE</span>
+                  <h3 id="rca-heading" class="section-heading">Root-Cause Hypotheses &amp; Facts</h3>
+                  <p id="rca-summary" class="rca-summary"></p>
+                </div>
+                <div class="confidence-box">
+                  <span class="confidence-label">Confidence</span>
+                  <span id="rca-confidence-value" class="confidence-value">0%</span>
+                  <progress id="rca-confidence-bar" max="100" value="0"></progress>
+                </div>
+              </div>
+
+              <div class="rca-grid">
+                <div class="rca-box">
+                  <h4>Recommended Action</h4>
+                  <div class="action-line">
+                    <span id="rca-action-badge" class="badge badge-action"></span>
+                  </div>
+                  <p id="rca-recommendation-detail" class="rca-detail"></p>
+                </div>
+
+                <div class="rca-box">
+                  <h4>Risk Assessment</h4>
+                  <p id="rca-risk" class="rca-detail"></p>
+                </div>
+              </div>
+
+              <div id="observed-facts-wrap" class="factors-wrap" hidden>
+                <h4>Verified Observed Facts (Backend-Grounded)</h4>
+                <ul id="rca-observed-facts" class="factors-list"></ul>
+              </div>
+
+              <div id="factors-wrap" class="factors-wrap" hidden>
+                <h4>Contributing Factors</h4>
+                <ul id="rca-factors" class="factors-list"></ul>
+              </div>
+
+              <div id="evidence-refs-wrap" class="factors-wrap" hidden>
+                <h4>Verified Evidence Citations</h4>
+                <div id="rca-evidence-refs" class="cited-refs-list"></div>
+              </div>
+
+              <div id="unverified-refs-wrap" class="factors-wrap" hidden>
+                <h4>Rejected / Unverified Citations (Hallucination Audit)</h4>
+                <div id="rca-unverified-refs" class="cited-refs-list"></div>
+              </div>
+
+              <div id="alternative-hypotheses-wrap" class="factors-wrap" hidden>
+                <h4>Alternative Explanations</h4>
+                <div id="rca-alternative-hypotheses"></div>
+              </div>
+
+              <div id="uncertainty-wrap" class="factors-wrap" hidden>
+                <h4>Confidence &amp; Uncertainty Notes</h4>
+                <ul id="rca-uncertainty-notes" class="uncertainty-list"></ul>
+              </div>
+            </section>
+
+            <!-- Deployment & Temporal Correlation Timeline -->
+            <section id="change-attribution-panel" class="panel" aria-labelledby="change-attribution-heading" hidden>
+              <div class="collector-panel-header">
+                <div>
+                  <span class="sec-eyebrow">// 01.3 — CHANGE-AWARE TEMPORAL CORRELATION</span>
+                  <h3 id="change-attribution-heading" class="section-heading">Deployment Timeline &amp; Dependency Attribution</h3>
+                </div>
+                <span id="change-attribution-onset" class="panel-hint mono"></span>
+              </div>
+              <p id="change-attribution-summary" class="rca-detail"></p>
+              <div id="change-attribution-table-wrap" class="table-wrapper">
+                <table class="evidence-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Change</th>
+                      <th scope="col">Classification</th>
+                      <th scope="col">Relation</th>
+                      <th scope="col">Timestamps</th>
+                      <th scope="col">Details &amp; Diff</th>
+                    </tr>
+                  </thead>
+                  <tbody id="change-attribution-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- OpenTelemetry / Jaeger Distributed Traces -->
+            <section id="trace-summary-panel" class="panel" aria-labelledby="trace-summary-heading" hidden>
+              <div class="collector-panel-header">
+                <div>
+                  <span class="sec-eyebrow">// 01.4 — OPENTELEMETRY / JAEGER TRACES</span>
+                  <h3 id="trace-summary-heading" class="section-heading">Distributed Trace Spans</h3>
+                </div>
+                <span id="trace-edges-label" class="panel-hint mono"></span>
+              </div>
+              <div id="trace-metrics-grid" class="trace-metrics-grid"></div>
+              <div class="table-wrapper">
+                <table class="evidence-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Service</th>
+                      <th scope="col">Operation</th>
+                      <th scope="col">Span / Parent</th>
+                      <th scope="col">Duration / DB</th>
+                      <th scope="col">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="trace-spans-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <div class="two-col-cards">
+              <section class="panel" aria-labelledby="timeline-heading">
+                <span class="sec-eyebrow">// 01.5 — PIPELINE TRACE</span>
+                <h3 id="timeline-heading" class="section-heading">Investigation Timeline</h3>
+                <ol id="report-timeline" class="timeline-list"></ol>
+              </section>
+
+              <section class="panel" aria-labelledby="similar-heading">
+                <span class="sec-eyebrow">// 01.6 — SIMILAR INCIDENTS</span>
+                <h3 id="similar-heading" class="section-heading">Similar Past Incidents</h3>
+                <div id="similar-list" class="similar-list"></div>
+              </section>
             </div>
 
-            <div tabindex="0" role="region" aria-labelledby="evidence-caption" class="table-wrapper">
-              <table id="evidence-table" class="evidence-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Source</th>
-                    <th scope="col">Kind</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">Severity</th>
-                    <th scope="col">Finding</th>
-                  </tr>
-                </thead>
-                <tbody id="evidence-tbody"></tbody>
-              </table>
-            </div>
+            <section class="panel evidence-panel" aria-labelledby="evidence-caption">
+              <div class="evidence-header">
+                <div>
+                  <span class="sec-eyebrow">// 01.7 — TELEMETRY LEDGER</span>
+                  <h3 id="evidence-caption" class="section-heading">Collected Evidence</h3>
+                  <span id="evidence-summary-count" class="panel-hint"></span>
+                </div>
+                <search class="evidence-controls">
+                  <label for="evidence-source-filter" class="visually-hidden">Filter by source</label>
+                  <select id="evidence-source-filter">
+                    <option value="all">All sources</option>
+                  </select>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="evidence-anomalies-only">
+                    <span>Anomalies only</span>
+                  </label>
+                </search>
+              </div>
+
+              <div tabindex="0" role="region" aria-labelledby="evidence-caption" class="table-wrapper">
+                <table id="evidence-table" class="evidence-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Source</th>
+                      <th scope="col">Kind</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Severity</th>
+                      <th scope="col">Finding</th>
+                    </tr>
+                  </thead>
+                  <tbody id="evidence-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+          </section>
+
+          <!-- =============================================================== -->
+          <!-- SECTION 2: AEGIS VALIDATE                                       -->
+          <!-- =============================================================== -->
+          <section
+            id="workbench-validate"
+            class="workbench-section"
+            role="tabpanel"
+            aria-labelledby="tab-validate"
+            hidden
+          >
+            <section class="panel">
+              <div class="collector-panel-header">
+                <div>
+                  <span class="sec-eyebrow">// 02.1 — ML TEST SELECTION &amp; SANDBOX EXECUTION</span>
+                  <h3 class="section-heading">Aegis Validate</h3>
+                </div>
+                <div class="remediate-action-bar">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="validate-use-history" checked>
+                    <span>Use ML history</span>
+                  </label>
+                  <button type="button" id="run-validate-btn" class="btn btn-primary btn-sm">
+                    <span class="btn-spinner" aria-hidden="true" hidden></span>
+                    <span id="run-validate-label">Run Fix Validation</span>
+                  </button>
+                </div>
+              </div>
+
+              <div id="validate-progress" class="form-feedback" role="status" aria-live="polite" hidden></div>
+
+              <div id="validate-empty-hint" class="empty-hint">
+                Click <strong>Run Fix Validation</strong> to generate the proposed fix, select relevant regression tests via Scikit-learn (or deterministic fallback), and execute them in an isolated sandbox.
+              </div>
+
+              <div id="validate-content" hidden>
+                <div id="validate-summary-banner" class="validation-banner"></div>
+
+                <div class="rca-grid" style="margin-top:0.85rem">
+                  <div class="rca-box">
+                    <h4>Affected Services</h4>
+                    <div id="validate-services" class="chip-list"></div>
+                  </div>
+                  <div class="rca-box">
+                    <h4>Selection Strategy &amp; Mode</h4>
+                    <p id="validate-selection-meta" class="rca-detail"></p>
+                  </div>
+                </div>
+
+                <div class="factors-wrap">
+                  <h4>Selected Regression Tests &amp; Selection Explanations</h4>
+                  <div class="table-wrapper">
+                    <table class="evidence-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Rank</th>
+                          <th scope="col">Test Target</th>
+                          <th scope="col">Runner</th>
+                          <th scope="col">Score / Est</th>
+                          <th scope="col">Why Selected</th>
+                        </tr>
+                      </thead>
+                      <tbody id="validate-selected-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="factors-wrap">
+                  <h4>Isolated Test Execution Results</h4>
+                  <div class="table-wrapper">
+                    <table class="evidence-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Test Case</th>
+                          <th scope="col">Runner</th>
+                          <th scope="col">Status</th>
+                          <th scope="col">Duration</th>
+                          <th scope="col">Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody id="validate-results-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <p id="validate-disclaimer" class="safety-note" style="margin-top:0.85rem"></p>
+              </div>
+            </section>
+          </section>
+
+          <!-- =============================================================== -->
+          <!-- SECTION 3: AEGIS REMEDIATE                                      -->
+          <!-- =============================================================== -->
+          <section
+            id="workbench-remediate"
+            class="workbench-section"
+            role="tabpanel"
+            aria-labelledby="tab-remediate"
+            hidden
+          >
+            <section class="panel">
+              <div class="collector-panel-header">
+                <div>
+                  <span class="sec-eyebrow">// 03.1 — HUMAN-CONTROLLED RECOVERY GATE</span>
+                  <h3 class="section-heading">Aegis Remediate</h3>
+                </div>
+                <div class="remediate-action-bar">
+                  <button type="button" id="remediate-dryrun-btn" class="btn btn-secondary btn-sm">
+                    Preview Dry-Run
+                  </button>
+                </div>
+              </div>
+
+              <div id="remediate-validation-banner" class="validation-banner"></div>
+
+              <div class="rca-grid" style="margin-top:0.85rem">
+                <div class="rca-box">
+                  <h4>Proposed Fix &amp; Allowlisted Action</h4>
+                  <p id="remediate-fix-title" class="rca-detail"></p>
+                  <p id="remediate-fix-summary" class="rca-detail"></p>
+                </div>
+                <div class="rca-box">
+                  <h4>Impact &amp; Rollback Plan</h4>
+                  <p id="remediate-impact" class="rca-detail"></p>
+                  <p id="remediate-rollback" class="rca-detail"></p>
+                </div>
+              </div>
+
+              <div class="factors-wrap">
+                <h4>Before-and-After Configuration Diff</h4>
+                <pre id="remediate-config-diff" class="diff-pre"></pre>
+              </div>
+
+              <div id="remediate-dryrun-wrap" class="factors-wrap">
+                <h4>Dry-Run Preview</h4>
+                <ul id="remediate-dryrun-list" class="factors-list"></ul>
+              </div>
+
+              <div class="factors-wrap">
+                <h4>Approval &amp; Execution Controls</h4>
+                <div class="remediate-controls-grid">
+                  <div class="field">
+                    <label for="remediate-approver">Operator Identity</label>
+                    <input type="text" id="remediate-approver" value="sre-operator" placeholder="e.g. alice@veronica.dev">
+                  </div>
+                  <div class="field">
+                    <label for="remediate-note">Audit Note</label>
+                    <input type="text" id="remediate-note" placeholder="Rationale for approve / reject decision">
+                  </div>
+                </div>
+                <label id="remediate-ack-wrap" class="checkbox-inline" hidden style="margin-top:0.5rem">
+                  <input type="checkbox" id="remediate-ack-fail">
+                  <span>Acknowledge failed validation warning before approving</span>
+                </label>
+                <div class="remediate-action-bar" style="margin-top:0.75rem">
+                  <button type="button" id="remediate-approve-btn" class="btn btn-primary btn-sm">
+                    Approve Remediation
+                  </button>
+                  <button type="button" id="remediate-reject-btn" class="btn btn-danger btn-sm">
+                    Reject Remediation
+                  </button>
+                  <button type="button" id="remediate-execute-btn" class="btn btn-secondary btn-sm" disabled>
+                    Execute Allowlisted Demo Action
+                  </button>
+                </div>
+                <div id="remediate-feedback" class="form-feedback" role="status" aria-live="polite" hidden style="margin-top:0.65rem"></div>
+                <p id="remediate-exec-outcome" class="rca-detail" style="margin-top:0.5rem" hidden></p>
+              </div>
+
+              <div class="factors-wrap">
+                <h4>Remediation Audit History</h4>
+                <div class="table-wrapper">
+                  <table class="evidence-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Timestamp</th>
+                        <th scope="col">Actor</th>
+                        <th scope="col">Event</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody id="remediate-audit-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
           </section>
         </article>
       </section>
@@ -444,7 +752,7 @@
 
   <footer class="console-footer">
     <div class="console-footer-inner">
-      <span>&gt;_ sherlog — automated incident investigation · human approval required</span>
+      <span>&gt;_ aegis — evidence-grounded root-cause intelligence · zero autonomous mutations</span>
       <div class="footer-links">
         <a href="/">[home]</a>
         <a href="/health" target="_blank" rel="noopener">[GET /health]</a>
@@ -492,6 +800,11 @@
             </label>
           </div>
         </fieldset>
+
+        <div class="field">
+          <label for="approval-approver">Operator Identity</label>
+          <input type="text" id="approval-approver" name="approver" value="sre-operator" required>
+        </div>
 
         <div class="field">
           <label for="approval-note">Audit Note (optional)</label>

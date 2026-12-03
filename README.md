@@ -1,173 +1,105 @@
-# Sherlog
+# AEGIS
 
-> AI-assisted incident investigation for cloud-native systems with telemetry-cited root cause analysis and a strict human-in-the-loop remediation gate.
+> **AEGIS – Evidence-Grounded Root-Cause Intelligence for Cloud-Native Systems**  
+> **Team:** Veronica Protocol · **Event:** CODERED '26 – Track 01 – PS 02  
+> **Primary Direction:** Root-Cause Localization · **Differentiator:** Change-Aware Investigation
 
----
-
-## Overview
-
-During production incidents, on-call engineers switch across Prometheus, Alertmanager, Loki, Kubernetes clusters, CI/CD logs, and commit histories while alert storms obscure the underlying fault. **Sherlog** automates the initial triage pass: it gathers telemetry across six operational sources, correlates anomalies with similar historical incidents, synthesizes a confidence-scored root cause using **Google Gemini**, links every conclusion to verifiable telemetry IDs (`ev_*`), and waits for explicit engineer sign-off before any action is authorized.
-
-### Target Scope
-
-| Dimension | Definition |
-| --- | --- |
-| **Target User** | On-call SRE or Platform Engineer triaging production service or Kubernetes alerts. |
-| **Bottleneck Addressed** | Manual correlation across dashboards, logs, alerts, pods/events, and recent deploys during initial incident triage. |
-| **Measurable Outcomes** | Investigation latency (`duration_ms`), telemetry citation precision (`valid_citations` vs `unverified_refs`), and zero unapproved system mutations. |
+*(Evolved from `Sherlog` — preserving all core telemetry collectors, persistence layers, and CRT terminal styling while adding distributed tracing, temporal change attribution, ML-based fix validation, and human-controlled remediation.)*
 
 ---
 
-## Architecture & Pipeline
+## Integrated Architecture (Three Modules)
 
-```
-  Incident Intake (CLI / FastAPI / Web Console)
-                        │
-                        ▼
-        ┌───────────────────────────────┐
-        │   LangGraph / Sequential      │
-        │   1. plan_node                │
-        │   2. memory_node              │
-        │   3. collect_node (6 sources) │
-        │   4. reason_node (Gemini JSON)│
-        │   5. recollect_node (<50% conf)
-        └───────────────┬───────────────┘
-                        │
-        ┌───────────────┼───────────────────┬─────────────────┐
-        ▼               ▼                   ▼                 ▼
-   Prometheus      Alertmanager            Loki          Kubernetes API
-   (PromQL p99,    (Active Firing        (Error/OOM     (Pod Restarts,
-    5xx, CPU/Mem)   Alerts v2 API)        Log Lines)     Exit 137, Events)
-                        │                                     │
-                        └───────────────┬─────────────────────┘
-                                        ▼
-                            GitHub Commits & Jenkins CI
-                                        │
-                                        ▼
-                     Cited Incident Report (Markdown / JSON)
-                                        │
-                                        ▼
-                      Human Approval Gate (Approve / Reject)
+```text
+  Incident Intake (CLI: aegis/sherlog | FastAPI | AEGIS Workbench /ui)
+                                 │
+                                 ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ 1. AEGIS INVESTIGATE (LangGraph / Sequential Pipeline)              │
+  │    plan -> memory -> collect (7 sources) -> correlate -> reason     │
+  │    - Prometheus, Alertmanager, Loki, OpenTelemetry/Jaeger Traces    │
+  │    - Kubernetes (Pods, OOMKill/137, Warning Events, AppsV1 Rollout) │
+  │    - GitHub (Commits, Changed Files, Diffs, Configs, PRs, Deploys)  │
+  │    - Jenkins CI/CD                                                  │
+  │    - Temporal Correlation + Service Dependency Graph                │
+  │    - Gemini Structured JSON (Pydantic + Backend Citation Verifier)  │
+  └──────────────────────────────┬──────────────────────────────────────┘
+                                 │
+                                 ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ 2. AEGIS VALIDATE                                                   │
+  │    - Proposed Fix & Before/After Config Diff Generator              │
+  │    - Scikit-learn Test Selection + Explainable Feature Attribution  │
+  │      (with explicit Deterministic Fallback when history < threshold)│
+  │    - Isolated Sandbox Execution (Allowlisted pytest + Playwright)   │
+  └──────────────────────────────┬──────────────────────────────────────┘
+                                 │
+                                 ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ 3. AEGIS REMEDIATE (Human-Controlled Recovery Gate)                 │
+  │    - Validation Status Banner (warns/blocks on FAIL/INCOMPLETE)     │
+  │    - Dry-Run Preview, Impact Assessment & Rollback Plan             │
+  │    - Explicit Approve / Reject (Identity + Timestamp + Audit Log)   │
+  │    - Allowlisted Demo-Only Execution (Zero Autonomous Mutations)    │
+  └─────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
 ## Core Capabilities
 
-- **Strict `LIVE` vs. `MOCK` Separation:** In live mode (`MOCK_MODE=false`), missing integrations surface explicit `unconfigured` or `error` statuses and failed LLM calls report explicit provider errors—synthetic data is never silently substituted.
-- **Evidence-Cited Root Cause Synthesis:** Every collected finding is assigned a deterministic ID (`ev_1`, `ev_2`, ...). Structured JSON responses from Gemini (`google-genai`, defaulting to `gemini-3.5-flash-lite`) are validated so unverified or hallucinated citation IDs are separated from verified `evidence_refs`.
-- **Multi-Source Collectors:** Queries Prometheus PromQL metrics, Alertmanager active alerts, Loki error/timeout/OOM log streams, Kubernetes pod container statuses/OOMKills/events/logs, GitHub recent commits, and Jenkins build statuses.
-- **Incident Memory & Confidence Retry:** Matches incoming alerts against persisted historical reports and triggers one automatic widened recollection pass if reasoning confidence drops below `0.50`.
-- **Human-in-the-Loop Safety Gate:** Reports always initialize with `approved=false`. Engineers review telemetry, export Markdown/JSON reports, and record approve/reject audit decisions; nothing auto-executes.
-- **Persistent Storage:** Supports SQLAlchemy (`postgresql+psycopg2` or SQLite via `DATABASE_URL`) and Redis (`REDIS_URL` with sorted-set pagination indexing), with zero-dependency in-memory fallback.
-- **Unified CRT Web Console & Terminal UI:** Terminal-styled landing page (`/`) and Incident Console (`/ui`) featuring six synchronized themes (`Phosphor`, `Amber`, `Ice`, `Magenta`, `Mono`, `Paper`), clickable `[ev_*]` citation highlighting, collector health badges, and in-UI fault-injection benchmark controls.
+### Module 1 — Aegis Investigate
+- **Strict `LIVE` vs. `MOCK` Separation:** When `MOCK_MODE=false`, unconfigured collectors report `unconfigured` and failures report `error`; synthetic data is never silently substituted. Failed Gemini calls surface explicit `error` states (`timeout`, `rate_limit`, `auth`, `schema`, `citation`) while preserving collected partial telemetry.
+- **Backend Evidence Verification:** Every finding receives an `ev_*` ID, deterministic SHA-256 `fingerprint`, `source`, `service`, and UTC `timestamp`. The backend separates `ObservedFact` items (constructed directly from verified `Evidence`) from AI-generated `Hypothesis` & `alternative_hypotheses`, audits all citations (`CitationAudit`), strips/flags hallucinated references, and explicitly reports `uncertainty_notes` and `insufficient_evidence`.
+- **Change-Aware Investigation:** Distinguishes `commit_created_at`, `commit_merged_at`, `deployed_at`, and `incident_onset_at` (never treating Git commit timestamps as proof of deployment). Evaluates service dependencies (`ServiceDependencyGraph` + observed OTel edges) to isolate culprit changes while explicitly excluding **innocent unrelated-service deployments** and **post-onset deployments**.
+- **OpenTelemetry / Jaeger Integration:** `JaegerTraceCollector` retrieves `trace_id`, `span_id`, `parent_span_id`, `service_name`, `operation_name`, `duration_ms`, error flags, and `db_latency_ms`, never fabricating trace spans when unavailable.
 
----
+### Module 2 — Aegis Validate
+- **ML-Based Test Selection:** Extracts 9 explainable features (file/module overlap, service match, component token Jaccard, historical failure rate, recent failures, co-failure rate, high-risk change flag, UI/Playwright relevance, log duration). Uses Scikit-learn `Pipeline(StandardScaler, LogisticRegression)` when sufficient chronological history exists, or explicitly drops to `DeterministicTestSelector`.
+- **Isolated Regression Execution:** Executes strictly allowlisted `pytest` suites and browser-relevant `playwright` checks inside an isolated temporary sandbox with stripped production credentials, forced `MOCK_MODE=true`, bounded timeouts, and POSIX rlimits.
+- **Fix Validation Workflow:** Generates a structured `ProposedFix`, selects tests, runs them in isolation, and emits a `ValidationReport` (`pass` / `fail` / `incomplete`) with the mandatory caveat that passing sandbox tests do not automatically prove live production resolution.
 
-## Tech Stack
-
-- **Backend & API:** Python 3.10+, FastAPI, Pydantic v2, Uvicorn
-- **Orchestration:** LangGraph (with pure-Python sequential fallback)
-- **LLM Providers:** Google Gemini (`google-genai`), OpenAI, Anthropic, offline rule-based `MockProvider`
-- **Telemetry & Integrations:** `kubernetes`, `prometheus-api-client`, `httpx` (Alertmanager, Loki, GitHub, Jenkins)
-- **Storage:** SQLAlchemy (`postgresql+psycopg2` / SQLite), Redis
-- **Frontend:** Vanilla HTML/CSS/JavaScript with synchronized CRT themes
-- **Deployment:** Docker & Docker Compose
+### Module 3 — Aegis Remediate & Security
+- **Human-Controlled Gate:** Builds structured `RemediationPlan` objects with before/after config diffs, dry-run previews, impact/rollback plans, validation banners, operator identity + timestamp tracking, and immutable `RemediationAuditRecord` entries.
+- **Zero Autonomous Mutation:** Pending or rejected remediations are blocked (`HTTP 409`) and logged. Failed validations require explicit `acknowledge_validation_failure=true` before approval. Only a small allowlisted set of demo actions can execute against `IsolatedDemoTarget`.
+- **Security & Reliability:** Secret redaction (`redact_secrets`) across collectors/LLM errors/audit logs, optional `API_AUTH_TOKEN` enforcement (mandatory when `APP_ENV=production`), bounded HTTP retries/timeouts, Gemini 429 exponential backoff, and least-privilege read-only Kubernetes RBAC ([ops/k8s/aegis-readonly-rbac.yaml](ops/k8s/aegis-readonly-rbac.yaml)).
 
 ---
 
 ## Getting Started
 
-Sherlog runs out of the box in offline mock mode with zero external dependencies, or in full live mode with Gemini and real observability services.
-
-### 1. Local Installation
-
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -e ".[dev,llm,integrations,orchestration,storage]"
-```
-
-### 2. Configuration
-
-```bash
+pip install -e ".[dev,llm,integrations,orchestration,storage,validate]"
 cp .env.example .env
 ```
 
-Edit `.env` to set `LLM_PROVIDER=gemini`, your `GEMINI_API_KEY` (from Google AI Studio), and `MOCK_MODE=false` alongside any live collector endpoints (`PROMETHEUS_URL`, `ALERTMANAGER_URL`, `LOKI_URL`, `KUBECONFIG`, `GITHUB_TOKEN`, `GITHUB_REPO`, `JENKINS_URL`). Leave `MOCK_MODE=true` for offline demos.
-
-### 3. CLI & API Server
-
-Run an investigation directly from the terminal:
+### Run CLI & AEGIS Workbench
 
 ```bash
-sherlog "Production API latency increased to 8 seconds" --service api --severity critical
+# CLI investigation (offline mock mode by default)
+aegis "Production API latency increased to 8 seconds" --service api --severity critical
+
+# Start FastAPI + AEGIS Workbench (http://localhost:8000/ui)
+aegis --serve
 ```
 
-Start the FastAPI server and Web Console (`/` and `/ui`):
+### Testing & Linting
 
 ```bash
-sherlog --serve            # or: uvicorn incident_agent.main:app --host 0.0.0.0 --port 8000
+python -m pytest -p no:langsmith -q
+python -m ruff check . ops/observability
 ```
 
-Submit an investigation via `curl`:
+### Reproducible 10-Scenario Fault-Injection & Baseline Benchmark
 
 ```bash
-curl -X POST http://localhost:8000/investigate \
-  -H "Content-Type: application/json" \
-  -d '{"title":"Checkout 503 spike and high latency","service":"checkout","namespace":"production","severity":"critical"}'
+PYTHONPATH=backend/src python -m incident_agent.eval.fault_injection --scenario all --provider mock --json
+PYTHONPATH=backend/src python -m incident_agent.eval.fault_injection --benchmark --provider mock --json
 ```
 
----
-
-## Docker Compose Deployment
-
-### Base Stack (App + PostgreSQL 16 + Redis 7)
-
-```bash
-docker compose up -d --build --wait
-```
-
-### Full Live Observability Stack (`MOCK_MODE=false`)
-
-Launches Sherlog connected to real **Prometheus v2.55.1**, **Alertmanager v0.28.1**, **Loki 2.9.10**, PostgreSQL 16, Redis 7, and a fault-injectable target microservice (`demo-service` on port `8081`):
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d --wait
-```
-
-Trigger a live DB-pool latency fault, wait for Prometheus/Alertmanager alerts and Loki error logs, run an end-to-end live Gemini investigation, and clean up:
-
-```bash
-python3 ops/observability/verify_live_stack.py
-```
-
-Access the running services:
-- **Landing Page:** `http://localhost:8000/`
-- **Incident Console:** `http://localhost:8000/ui`
-- **OpenAPI Docs:** `http://localhost:8000/docs`
-- **Prometheus / Alertmanager / Loki / Demo Service:** `:9090`, `:9093`, `:3100`, `:8081`
-
----
-
-## Reproducible Fault-Injection Evaluation
-
-Run deterministic `MOCK_MODE=false` live-collector benchmarks against the local Kubernetes/Prometheus/Loki/Alertmanager/GitHub/Jenkins fault simulator (`oomkill-checkout` and `db-pool-latency`), plus an optional Docker 32 MiB OOMKill reproduction (exit code `137`):
-
-```bash
-PYTHONPATH=backend/src python3 -m incident_agent.eval.fault_injection --scenario all --docker-oom --json
-```
-
-If running offline without a `GEMINI_API_KEY`, pass `--allow-heuristic-baseline` to keep all six collectors in `LIVE` mode while evaluating with the deterministic heuristic baseline. Benchmarks can also be run directly inside `/ui` via **Run OOMKill Eval** and **Run DB-Pool Eval**.
-
----
-
-## Testing & Linting
-
-```bash
-pytest -q
-ruff check . ops/observability
-```
+See [docs/EVALUATION.md](docs/EVALUATION.md) for the complete 10-scenario evaluation methodology and observed comparison against **Naive Single-Prompt LLM Triage**.
 
 ---
 
@@ -175,59 +107,19 @@ ruff check . ops/observability
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/health` | Service liveness, active mode, LLM/storage status, collector readiness |
-| `POST` | `/investigate` | Run an investigation and persist the citation-backed `Report` |
+| `GET` | `/health` | Service status, auth flag, active mode, LLM/storage readiness, 7 collectors |
+| `POST` | `/investigate` | Run investigation across 7 collectors + temporal correlation + LLM reasoning |
 | `GET` | `/reports` | List stored reports (`limit`, `offset` pagination) |
-| `GET` | `/reports/{id}` | Retrieve full JSON report including evidence and collector outcomes |
-| `GET` | `/reports/{id}/markdown` | Export incident report formatted as Markdown |
-| `POST` | `/reports/{id}/approval` | Record human-in-the-loop approve/reject decision and audit note |
-| `GET` | `/eval/scenarios` | List available fault-injection evaluation scenarios |
-| `POST` | `/eval/run` | Execute a live-collector fault-injection scenario and store the report |
-
-> **Security Note:** The API ships without authentication for local development and evaluation. Place it behind an authenticating reverse proxy or add authentication middleware before exposing it on a shared network.
-
----
-
-## Repository Structure
-
-```text
-frontend/
-├── home.html                  # CRT landing page (GET /)
-├── index.html                 # Unified Incident Console & benchmark UI (GET /ui)
-├── styles.css                 # CRT multi-theme CSS system
-└── app.js                     # Console API client, citation jumper, theme sync & modals
-
-ops/observability/
-├── demo_service.py            # Fault-injectable service emitting Prometheus metrics & Loki logs
-├── prometheus.yml             # Prometheus scrape & alerting config
-├── alert_rules.yml            # SLO alert rules (HighServiceLatency, High5xxErrorRate)
-├── alertmanager.yml           # Alertmanager routing config
-└── verify_live_stack.py       # Live Prometheus/Alertmanager/Loki + Gemini E2E verifier
-
-backend/
-├── requirements.txt           # Runtime & integration dependencies
-├── requirements-dev.txt       # CI/test dependencies
-├── tests/                     # Pytest suite
-└── src/incident_agent/
-    ├── config.py              # Typed Pydantic settings & provider helpers
-    ├── models/                # Incident, Evidence, RootCause, Report, Eval schemas
-    ├── collectors/            # Prometheus, Alertmanager, Loki, Kubernetes, GitHub, Jenkins
-    ├── llm/                   # Gemini (google-genai), OpenAI, Anthropic, Mock, citation parser
-    ├── agent/                 # LangGraph / sequential orchestration, planner, similarity memory
-    ├── eval/                  # Fault-injection scenarios & Docker OOM reproduction
-    ├── api/                   # FastAPI router endpoints
-    ├── store.py               # SQLAlchemy (Postgres/SQLite), Redis, & in-memory persistence
-    ├── reporting.py           # Markdown renderer & report serializer
-    ├── main.py                # FastAPI entrypoint & static UI serving
-    └── cli.py                 # CLI entrypoint (`sherlog` / `incident-agent`)
-
-docs/
-├── SPEC.md                    # Challenge specification & working rules
-└── IMPLEMENTATION_AUDIT.md    # Phase 0 baseline audit
-```
-
----
-
-## Contributing
-
-Issues and pull requests are welcome. Ensure `pytest -q` and `ruff check . ops/observability` pass before submitting changes, and never commit `.env` files or API credentials.
+| `GET` | `/reports/{id}` | Retrieve full JSON `Report` |
+| `GET` | `/reports/{id}/markdown` | Export incident report as Markdown |
+| `POST` | `/reports/{id}/approval` | Backward-compatible human approval/rejection gate |
+| `POST` | `/validate/select` | Run ML / fallback regression test selection service |
+| `POST` | `/reports/{id}/validate` | Generate proposed fix, select tests, execute in sandbox, persist `ValidationReport` |
+| `GET` | `/reports/{id}/validation` | Retrieve validation report |
+| `GET` | `/reports/{id}/remediation` | Build/refresh `RemediationPlan` with config diff & validation banner |
+| `POST` | `/reports/{id}/remediation/dry-run` | Preview dry-run remediation steps without mutating state |
+| `POST` | `/reports/{id}/remediation/decision` | Record explicit approve/reject decision with operator identity |
+| `POST` | `/reports/{id}/remediation/execute` | Execute allowlisted demo action (blocked unless approved) |
+| `GET` | `/eval/scenarios` | List all 10 fault-injection scenarios |
+| `POST` | `/eval/run` | Execute one fault-injection scenario in LIVE collector mode |
+| `POST` | `/eval/benchmark` | Run 10-scenario AEGIS vs Naive baseline comparison |

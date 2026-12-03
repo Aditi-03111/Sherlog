@@ -49,12 +49,15 @@ class LokiCollector(Collector):
         query = (
             "{" + ", ".join(stream_labels) + '} |~ "(?i)error|timeout|exception|oom|killed|panic"'
         )
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.get(
+        lookback = max(15, int(getattr(self, "_lookback_minutes", 15)))
+        limit = 250 if lookback > 15 else 100
+        timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
+        with httpx.Client(timeout=timeout) as client:
+            resp = self._http_get(
+                client,
                 f"{base}/loki/api/v1/query_range",
-                params={"query": query, "limit": 100},
+                params={"query": query, "limit": limit},
             )
-            resp.raise_for_status()
             streams = resp.json().get("data", {}).get("result", [])
 
         sample_lines: list[str] = []
@@ -71,7 +74,8 @@ class LokiCollector(Collector):
             Evidence(
                 source=self.name,
                 kind=EvidenceKind.LOG,
-                summary=f"{total} error/timeout/OOM log lines matched for '{service}'.",
+                service=service,
+                summary=f"{total} anomalous log lines matched for '{service}'.",
                 detail=detail,
                 severity=Severity.HIGH if total else Severity.INFO,
                 anomalous=total > 0,

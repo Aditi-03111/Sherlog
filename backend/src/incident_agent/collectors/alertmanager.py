@@ -44,9 +44,11 @@ class AlertmanagerCollector(Collector):
         import httpx  # lazy
 
         base = self.settings.alertmanager_url.rstrip("/")
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.get(f"{base}/api/v2/alerts", params={"active": "true"})
-            resp.raise_for_status()
+        timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
+        with httpx.Client(timeout=timeout) as client:
+            resp = self._http_get(
+                client, f"{base}/api/v2/alerts", params={"active": "true"}
+            )
             alerts = resp.json()
 
         if not alerts:
@@ -82,6 +84,7 @@ class AlertmanagerCollector(Collector):
                 Evidence(
                     source=self.name,
                     kind=EvidenceKind.OTHER,
+                    service=target_svc or incident.service,
                     summary=summary,
                     detail=detail,
                     severity=Severity.CRITICAL if anomalous else Severity.INFO,

@@ -57,24 +57,28 @@ class PrometheusCollector(Collector):
         err_labels = ['status=~"5.."', *labels]
         err_selector = "{" + ",".join(err_labels) + "}"
 
+        window = max(5, int(getattr(self, "_lookback_minutes", 15) // 3 or 5))
+        if getattr(self, "_lookback_minutes", 15) > 15:
+            window = min(60, int(self._lookback_minutes))
+
         queries = {
             "latency_p99_seconds": (
                 f"histogram_quantile(0.99, sum(rate("
-                f"http_request_duration_seconds_bucket{selector}[5m])) by (le))"
+                f"http_request_duration_seconds_bucket{selector}[{window}m])) by (le))"
             ),
-            "error_rate_5xx": f"sum(rate(http_requests_total{err_selector}[5m]))",
-            "cpu_usage": f"avg(rate(process_cpu_seconds_total{selector}[5m]))",
+            "error_rate_5xx": f"sum(rate(http_requests_total{err_selector}[{window}m]))",
+            "cpu_usage": f"avg(rate(process_cpu_seconds_total{selector}[{window}m]))",
             "memory_working_set_mb": (
                 f"avg(container_memory_working_set_bytes{selector}) / 1048576"
             ),
         }
         evidence: list[Evidence] = []
-        with httpx.Client(timeout=10.0) as client:
+        timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
+        with httpx.Client(timeout=timeout) as client:
             for metric, promql in queries.items():
-                resp = client.get(
-                    f"{base}/api/v1/query", params={"query": promql}
+                resp = self._http_get(
+                    client, f"{base}/api/v1/query", params={"query": promql}
                 )
-                resp.raise_for_status()
                 result = resp.json().get("data", {}).get("result", [])
                 if not result:
                     evidence.append(

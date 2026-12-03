@@ -25,7 +25,7 @@ from incident_agent.models import (
 def test_make_plan_lists_all_sources(settings, sample_incident):
     plan = make_plan(sample_incident, settings)
     joined = " ".join(plan).lower()
-    for source in ("prometheus", "alertmanager", "loki", "kubernetes", "github", "jenkins"):
+    for source in ("prometheus", "alertmanager", "loki", "jaeger", "kubernetes", "github", "jenkins"):
         assert source in joined
     assert any("root cause" in step.lower() for step in plan)
 
@@ -124,7 +124,7 @@ def test_live_mode_missing_configs_never_inject_mock_data(sample_incident):
 
     assert report.mode == "live"
     assert report.evidence == []
-    assert len(report.collector_statuses) == 6
+    assert len(report.collector_statuses) == 7
     assert all(cs.status == CollectorStatus.UNCONFIGURED for cs in report.collector_statuses)
     assert report.provider == "gemini"
     assert report.provider_status == "unconfigured"

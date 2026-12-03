@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     )
 
     # ---- App ----
-    app_name: str = "sherlog"
+    app_name: str = "aegis"
     app_env: Literal["development", "production"] = "development"
     log_level: str = "INFO"
     host: str = "0.0.0.0"
@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     # ---- Loki ----
     loki_url: Optional[str] = None
 
+    # ---- OpenTelemetry / Jaeger Tracing ----
+    jaeger_url: Optional[str] = None
+
     # ---- Kubernetes ----
     kubeconfig: Optional[str] = None
     k8s_namespace: str = "default"
@@ -78,6 +81,14 @@ class Settings(BaseSettings):
     database_url: Optional[str] = None
     redis_url: Optional[str] = None
 
+    # ---- Security & Reliability ----
+    api_auth_token: Optional[str] = None
+    allow_unauthenticated_production: bool = False
+    llm_timeout_ms: int = 30_000
+    llm_max_retries: int = 2
+    collector_timeout_seconds: float = 10.0
+    collector_max_retries: int = 1
+
     @field_validator(
         "llm_model",
         "gemini_api_key",
@@ -86,6 +97,7 @@ class Settings(BaseSettings):
         "prometheus_url",
         "alertmanager_url",
         "loki_url",
+        "jaeger_url",
         "kubeconfig",
         "github_token",
         "github_repo",
@@ -94,6 +106,7 @@ class Settings(BaseSettings):
         "jenkins_token",
         "database_url",
         "redis_url",
+        "api_auth_token",
         mode="before",
     )
     @classmethod

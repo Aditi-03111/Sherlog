@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sherlog"
-version = "0.1.1"
-description = "Sherlog — AI agent that automatically investigates DevOps incidents and identifies root causes."
+name = "aegis"
+version = "1.0.0"
+description = "AEGIS — Evidence-Grounded Root-Cause Intelligence for Cloud-Native Systems."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Sherlog Contributors" }]
@@ -38,6 +38,7 @@ llm = ["google-genai>=1.0", "openai>=1.30", "anthropic>=0.30"]
 integrations = ["kubernetes>=29.0", "prometheus-api-client>=0.5"]
 orchestration = ["langgraph>=0.2,<2.0"]
 storage = ["sqlalchemy>=2.0,<3.0", "psycopg2-binary>=2.9", "redis>=5.0"]
+validate = ["scikit-learn>=1.4", "playwright>=1.40"]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.6,<0.16"]
 
 [project.urls]
@@ -47,6 +48,7 @@ Issues = "https://github.com/Aditi-03111/Sherlog/issues"
 Changelog = "https://github.com/Aditi-03111/Sherlog/blob/master/CHANGELOG.md"
 
 [project.scripts]
+aegis = "incident_agent.cli:main"
 sherlog = "incident_agent.cli:main"
 incident-agent = "incident_agent.cli:main"
 

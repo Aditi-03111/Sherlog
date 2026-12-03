@@ -28,7 +28,7 @@ def test_health(client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["app"] == "sherlog"
+    assert body["app"] == "aegis"
     assert body["mock_mode"] is True
     assert body["llm_provider"] == "mock"
 
@@ -131,8 +131,11 @@ def test_ui_and_static_assets(client):
     ui = client.get("/ui")
     assert ui.status_code == 200
     assert "text/html" in ui.headers["content-type"]
-    assert "Sherlog" in ui.text
+    assert "AEGIS" in ui.text
     assert 'id="console-view"' in ui.text
+    assert 'id="workbench-investigate"' in ui.text
+    assert 'id="workbench-validate"' in ui.text
+    assert 'id="workbench-remediate"' in ui.text
     assert 'id="collector-statuses-panel"' in ui.text
     assert 'id="evidence-refs-wrap"' in ui.text
     assert 'id="provider-alert"' in ui.text
@@ -140,9 +143,9 @@ def test_ui_and_static_assets(client):
     browser_root = client.get("/", headers={"Accept": "text/html,application/xhtml+xml"})
     assert browser_root.status_code == 200
     assert "text/html" in browser_root.headers["content-type"]
-    assert "Sherlog" in browser_root.text
+    assert "AEGIS" in browser_root.text
     assert 'id="cv"' in browser_root.text
-    assert "Investigate incidents from the" in browser_root.text
+    assert "Evidence-grounded" in browser_root.text
 
     css = client.get("/static/styles.css")
     assert css.status_code == 200
@@ -183,7 +186,7 @@ def test_investigate_live_mode_surfaces_unconfigured_statuses(client, monkeypatc
     assert body["mode"] == "live"
     assert body["evidence"] == []
     assert body["provider_status"] == "unconfigured"
-    assert len(body["collector_statuses"]) == 6
+    assert len(body["collector_statuses"]) == 7
     assert all(cs["status"] == "unconfigured" for cs in body["collector_statuses"])
 
     health = client.get("/health").json()
@@ -223,7 +226,7 @@ def test_eval_scenarios_and_run_endpoint(client, monkeypatch):
     assert run_resp.status_code == 200
     body = run_resp.json()
     assert body["mode"] == "live"
-    assert body["live_collectors"] == 6
+    assert body["live_collectors"] == 7
     assert body["citation_precision"] == 1.0
     assert body["human_gate_preserved"] is True
     assert body["report"]["id"].startswith("rpt_")

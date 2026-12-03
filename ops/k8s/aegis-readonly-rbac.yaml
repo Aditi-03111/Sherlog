@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aegis-investigator
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aegis-readonly-collector
+  namespace: default
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aegis-readonly-binding
+  namespace: default
+subjects:
+  - kind: ServiceAccount
+    name: aegis-investigator
+    namespace: default
+roleRef:
+  kind: Role
+  name: aegis-readonly-collector
+  apiGroup: rbac.authorization.k8s.io

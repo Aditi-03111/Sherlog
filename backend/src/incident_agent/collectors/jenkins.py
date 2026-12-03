@@ -32,9 +32,11 @@ class JenkinsCollector(Collector):
         auth = None
         if self.settings.jenkins_user and self.settings.jenkins_token:
             auth = (self.settings.jenkins_user, self.settings.jenkins_token)
-        with httpx.Client(timeout=10.0, auth=auth) as client:
-            resp = client.get(f"{base}/api/json?tree=jobs[name,lastBuild[number,result]]")
-            resp.raise_for_status()
+        timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
+        with httpx.Client(timeout=timeout, auth=auth) as client:
+            resp = self._http_get(
+                client, f"{base}/api/json?tree=jobs[name,lastBuild[number,result]]"
+            )
             jobs = resp.json().get("jobs", [])
 
         evidence: list[Evidence] = []

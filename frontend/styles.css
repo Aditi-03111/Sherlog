@@ -1669,3 +1669,173 @@ dialog::backdrop {
     display: none;
   }
 }
+
+/* ---- AEGIS Workbench 3-Module Tabs & Panels ---- */
+.workbench-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid var(--acd);
+  background: var(--surface);
+}
+
+.workbench-tab {
+  flex: 1 1 180px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid var(--dim);
+  background: var(--bg);
+  color: var(--mut);
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.workbench-tab:hover {
+  border-color: var(--ac);
+  color: var(--fg);
+}
+
+.workbench-tab.is-active,
+.workbench-tab[aria-selected="true"] {
+  border-color: var(--ac);
+  background: var(--ac);
+  color: var(--on);
+}
+
+.workbench-tab[aria-selected="true"] .badge {
+  border-color: var(--on);
+  color: var(--on);
+  background: transparent;
+}
+
+.workbench-section[hidden] {
+  display: none;
+}
+
+.workbench-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.trace-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.65rem;
+  margin-block-end: 0.85rem;
+}
+
+.metric-tile {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--acd);
+  background: var(--bg);
+}
+
+.metric-tile-label {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--mut);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.metric-tile-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--ac);
+}
+
+.diff-pre {
+  margin: 0.45rem 0 0;
+  padding: 0.75rem 0.9rem;
+  background: var(--bg);
+  border: 1px solid var(--acd);
+  font-family: var(--font-mono);
+  font-size: 0.79rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.validation-banner {
+  padding: 0.75rem 0.95rem;
+  border: 1px solid var(--acd);
+  background: var(--surface-alt);
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+}
+
+.validation-banner.is-pass {
+  border-color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.validation-banner.is-fail {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.validation-banner.is-warn {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.remediate-controls-grid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.remediate-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.reason-list {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.1rem;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  color: var(--mut);
+}
+
+.uncertainty-list {
+  margin: 0.35rem 0 0;
+  padding-inline-start: 1.15rem;
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  color: var(--warn);
+}
+
+.alt-hyp-card {
+  padding: 0.65rem 0.8rem;
+  border: 1px dashed var(--acd);
+  background: var(--bg);
+  margin-block-start: 0.45rem;
+}
+
+.btn-danger {
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+}
+
+.btn-danger:hover {
+  background: var(--danger);
+  color: var(--bg);
+}
+

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
 from ..agent import run_investigation
 from ..collectors import build_collectors
 from ..config import get_settings
+from ..eval.benchmark import run_benchmark_comparison
 from ..eval.fault_injection import SCENARIOS, evaluate_scenario
 from ..models import (
     ApprovalRequest,
@@ -16,12 +17,32 @@ from ..models import (
     EvalScenarioInfo,
     Incident,
     InvestigateRequest,
+    RemediationDecisionRequest,
+    RemediationExecuteRequest,
+    RemediationPlan,
     Report,
     ReportListResponse,
     ReportSummary,
+    TestSelectionRequest,
+    TestSelectionResult,
+    ValidateReportRequest,
+    ValidationReport,
+)
+from ..remediate import (
+    RemediationGateError,
+    build_or_refresh_remediation_plan,
+    execute_remediation,
+    preview_dry_run,
+    record_remediation_decision,
 )
 from ..reporting import report_to_markdown
+from ..security import emit_audit_event, require_api_auth
 from ..store import get_store
+from ..validate import (
+    TestSelectionService,
+    build_synthetic_training_history,
+    run_fix_validation,
+)
 
 router = APIRouter()
 
@@ -34,6 +55,8 @@ def health() -> dict:
     return {
         "status": "ok",
         "app": settings.app_name,
+        "app_env": settings.app_env,
+        "auth_enabled": bool(settings.api_auth_token),
         "mock_mode": settings.mock_mode,
         "llm_provider": settings.effective_provider(),
         "configured_llm_provider": settings.llm_provider,
@@ -44,9 +67,15 @@ def health() -> dict:
     }
 
 
-@router.post("/investigate", response_model=Report, tags=["incidents"])
+@router.post(
+    "/investigate",
+    response_model=Report,
+    tags=["incidents"],
+    dependencies=[Depends(require_api_auth)],
+)
 def investigate(req: InvestigateRequest) -> Report:
     """Run a full incident investigation and return a root-cause report."""
+    settings = get_settings()
     incident = Incident(
         title=req.title,
         description=req.description,
@@ -55,12 +84,29 @@ def investigate(req: InvestigateRequest) -> Report:
         namespace=req.namespace,
         labels=req.labels,
     )
-    report = run_investigation(incident)
+    report = run_investigation(incident, settings=settings)
     get_store().save(report)
+    emit_audit_event(
+        "investigation.completed",
+        target=report.id,
+        details={
+            "service": incident.service,
+            "mode": report.mode,
+            "provider": report.provider,
+            "provider_status": report.provider_status,
+            "confidence": report.root_cause.confidence,
+        },
+        settings=settings,
+    )
     return report
 
 
-@router.get("/reports", response_model=ReportListResponse, tags=["incidents"])
+@router.get(
+    "/reports",
+    response_model=ReportListResponse,
+    tags=["incidents"],
+    dependencies=[Depends(require_api_auth)],
+)
 def list_reports(
     limit: int = Query(20, ge=1, le=100, description="Max reports to return"),
     offset: int = Query(0, ge=0, description="Number of reports to skip"),
@@ -75,7 +121,12 @@ def list_reports(
     )
 
 
-@router.get("/reports/{report_id}", response_model=Report, tags=["incidents"])
+@router.get(
+    "/reports/{report_id}",
+    response_model=Report,
+    tags=["incidents"],
+    dependencies=[Depends(require_api_auth)],
+)
 def get_report(report_id: str) -> Report:
     report = get_store().get(report_id)
     if report is None:
@@ -87,6 +138,7 @@ def get_report(report_id: str) -> Report:
     "/reports/{report_id}/markdown",
     response_class=PlainTextResponse,
     tags=["incidents"],
+    dependencies=[Depends(require_api_auth)],
 )
 def get_report_markdown(report_id: str) -> PlainTextResponse:
     """Return a stored report rendered as Markdown."""
@@ -100,7 +152,10 @@ def get_report_markdown(report_id: str) -> PlainTextResponse:
 
 
 @router.post(
-    "/reports/{report_id}/approval", response_model=Report, tags=["incidents"]
+    "/reports/{report_id}/approval",
+    response_model=Report,
+    tags=["incidents"],
+    dependencies=[Depends(require_api_auth)],
 )
 def approve_report(report_id: str, req: ApprovalRequest) -> Report:
     """Human-in-the-loop gate. Nothing auto-executes; this records approval."""
@@ -108,20 +163,27 @@ def approve_report(report_id: str, req: ApprovalRequest) -> Report:
     report = store.get(report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
-    report.approved = req.approved
-    if req.note:
-        report.timeline.append(
-            f"→ human {'approved' if req.approved else 'rejected'}: {req.note}"
-        )
-    else:
-        report.timeline.append(
-            f"→ human {'approved' if req.approved else 'rejected'} the recommendation"
-        )
+    decision_req = RemediationDecisionRequest(
+        approved=req.approved,
+        approver=req.approver,
+        note=req.note,
+        acknowledge_validation_failure=req.acknowledge_validation_failure,
+    )
+    try:
+        record_remediation_decision(report, decision_req)
+    except RemediationGateError as exc:
+        store.save(report)
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     store.save(report)
     return report
 
 
-@router.get("/eval/scenarios", response_model=list[EvalScenarioInfo], tags=["evaluation"])
+@router.get(
+    "/eval/scenarios",
+    response_model=list[EvalScenarioInfo],
+    tags=["evaluation"],
+    dependencies=[Depends(require_api_auth)],
+)
 def list_eval_scenarios() -> list[EvalScenarioInfo]:
     """List reproducible fault-injection evaluation scenarios."""
     return [
@@ -137,7 +199,12 @@ def list_eval_scenarios() -> list[EvalScenarioInfo]:
     ]
 
 
-@router.post("/eval/run", response_model=EvalRunResponse, tags=["evaluation"])
+@router.post(
+    "/eval/run",
+    response_model=EvalRunResponse,
+    tags=["evaluation"],
+    dependencies=[Depends(require_api_auth)],
+)
 def run_eval_scenario(req: EvalRunRequest) -> EvalRunResponse:
     """Trigger a reproducible fault-injection scenario in LIVE collector mode."""
     if req.scenario not in SCENARIOS:
@@ -170,3 +237,183 @@ def run_eval_scenario(req: EvalRunRequest) -> EvalRunResponse:
         human_gate_preserved=res.human_gate_preserved,
         report=res.report,
     )
+
+
+@router.post(
+    "/eval/benchmark",
+    tags=["evaluation"],
+    dependencies=[Depends(require_api_auth)],
+)
+def run_eval_benchmark(
+    allow_heuristic_baseline: bool = Query(True),
+) -> dict:
+    """Run all 10 scenarios comparing AEGIS against Naive Single-Prompt LLM Triage."""
+    from dataclasses import asdict
+
+    settings = get_settings()
+    if allow_heuristic_baseline:
+        settings = settings.model_copy(update={"llm_provider": "mock"})
+    bench = run_benchmark_comparison(
+        settings=settings,
+        allow_heuristic_baseline=allow_heuristic_baseline,
+    )
+    return asdict(bench)
+
+
+@router.post(
+    "/validate/select",
+    response_model=TestSelectionResult,
+    tags=["validate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def select_regression_tests(
+    req: TestSelectionRequest,
+    use_benchmark_history: bool = Query(
+        False,
+        description="Optional demo/eval flag to load historical CI records; otherwise uses empty history and deterministic fallback.",
+    ),
+    include_baseline_eval: bool = Query(False),
+) -> TestSelectionResult:
+    """Select and prioritize regression tests with explainable ML or deterministic fallback."""
+    history = build_synthetic_training_history() if use_benchmark_history else []
+    service = TestSelectionService(historical_records=history)
+    return service.select_tests(req, include_baseline_eval=include_baseline_eval)
+
+
+@router.post(
+    "/reports/{report_id}/validate",
+    response_model=ValidationReport,
+    tags=["validate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def validate_report_fix(
+    report_id: str,
+    req: ValidateReportRequest | None = None,
+) -> ValidationReport:
+    """Run Aegis Validate (fix proposal + ML test selection + isolated execution) for a report."""
+    settings = get_settings()
+    store = get_store()
+    report = store.get(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    validation = run_fix_validation(report, req=req)
+    report.validation_report = validation
+    report.timeline.append(
+        f"→ validate ({validation.status}): {validation.passed_count} passed, "
+        f"{validation.failed_count} failed, {validation.incomplete_count} incomplete"
+    )
+    store.save(report)
+    emit_audit_event(
+        "validate.executed",
+        target=report_id,
+        details={
+            "validation_id": validation.validation_id,
+            "status": validation.status,
+            "passed": validation.passed_count,
+            "failed": validation.failed_count,
+        },
+        settings=settings,
+    )
+    return validation
+
+
+@router.get(
+    "/reports/{report_id}/validation",
+    response_model=ValidationReport,
+    tags=["validate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def get_report_validation(report_id: str) -> ValidationReport:
+    """Fetch the latest Aegis Validate result for a report."""
+    report = get_store().get(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if report.validation_report is None:
+        raise HTTPException(status_code=404, detail="Validation has not been run for this report")
+    return report.validation_report
+
+
+@router.get(
+    "/reports/{report_id}/remediation",
+    response_model=RemediationPlan,
+    tags=["remediate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def get_remediation_plan(report_id: str) -> RemediationPlan:
+    """Build or retrieve the structured remediation plan, config diff, and validation status."""
+    store = get_store()
+    report = store.get(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    plan = build_or_refresh_remediation_plan(report)
+    store.save(report)
+    return plan
+
+
+@router.post(
+    "/reports/{report_id}/remediation/dry-run",
+    response_model=RemediationPlan,
+    tags=["remediate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def dry_run_remediation(
+    report_id: str,
+    actor: str = Query("sre-operator"),
+) -> RemediationPlan:
+    """Preview dry-run remediation steps without mutating any state."""
+    store = get_store()
+    report = store.get(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    plan = preview_dry_run(report, actor=actor)
+    store.save(report)
+    return plan
+
+
+@router.post(
+    "/reports/{report_id}/remediation/decision",
+    response_model=RemediationPlan,
+    tags=["remediate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def decide_remediation(
+    report_id: str,
+    req: RemediationDecisionRequest,
+) -> RemediationPlan:
+    """Record explicit human approval or rejection with operator identity and timestamp."""
+    store = get_store()
+    report = store.get(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    try:
+        plan = record_remediation_decision(report, req)
+    except RemediationGateError as exc:
+        store.save(report)
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    store.save(report)
+    return plan
+
+
+@router.post(
+    "/reports/{report_id}/remediation/execute",
+    response_model=RemediationPlan,
+    tags=["remediate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def execute_report_remediation(
+    report_id: str,
+    req: RemediationExecuteRequest,
+) -> RemediationPlan:
+    """Execute an approved, allowlisted remediation in the isolated demo environment."""
+    store = get_store()
+    report = store.get(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    try:
+        plan = execute_remediation(report, req)
+    except RemediationGateError as exc:
+        store.save(report)
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    store.save(report)
+    return plan

@@ -26,7 +26,12 @@ def build_llm(settings: Settings | None = None) -> LLMProvider:
     if provider == "gemini":
         from .gemini import GeminiProvider
 
-        return GeminiProvider(api_key=api_key, model=model)
+        return GeminiProvider(
+            api_key=api_key,
+            model=model,
+            timeout_ms=settings.llm_timeout_ms,
+            max_retries=settings.llm_max_retries,
+        )
     if provider == "openai":
         from .openai_provider import OpenAIProvider
 

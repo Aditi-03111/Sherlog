@@ -1,0 +1,106 @@
+"""Phase 6 tests: real browser verification of the 3-section AEGIS Workbench."""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+import urllib.request
+
+import uvicorn
+from playwright.sync_api import sync_playwright
+
+from incident_agent.main import create_app
+
+
+def _find_free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_aegis_workbench_three_modules_end_to_end_in_browser():
+    port = _find_free_port()
+    app = create_app()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    for _ in range(40):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as resp:
+                if resp.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
+
+    errors: list[str] = []
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console.{msg.type}: {msg.text}")
+                if msg.type == "error"
+                else None,
+            )
+
+            # Verify landing page
+            page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
+            assert "AEGIS" in page.title()
+
+            # Verify Workbench (/ui)
+            page.goto(f"http://127.0.0.1:{port}/ui", wait_until="domcontentloaded")
+            page.wait_for_selector("#investigate-form")
+
+            # Click preset & submit investigation
+            page.click('button[data-preset-service="api"]')
+            page.click("#investigate-submit")
+            page.wait_for_selector("#report-view:not([hidden])", timeout=15000)
+
+            # Verify Aegis Investigate panels
+            assert page.is_visible("#workbench-investigate")
+            assert page.is_visible("#change-attribution-panel")
+            assert page.is_visible("#trace-summary-panel")
+            assert "Rollback" in page.text_content("#rca-action-badge").capitalize() or "ROLLBACK" in page.text_content("#rca-action-badge")
+
+            # Switch to Aegis Validate tab
+            page.click("#tab-validate")
+            assert page.is_visible("#workbench-validate")
+            page.is_visible("#run-validate-btn")
+
+            # Switch to Aegis Remediate tab & inspect diff + dry-run + approve
+            page.click("#tab-remediate")
+            assert page.is_visible("#workbench-remediate")
+            page.wait_for_function(
+                "() => document.querySelector('#remediate-config-diff').textContent.includes('SQLALCHEMY_POOL_SIZE')",
+                timeout=10000,
+            )
+            page.click("#remediate-dryrun-btn")
+            page.wait_for_function(
+                "() => document.querySelector('#remediate-feedback').textContent.includes('Dry-run')",
+                timeout=10000,
+            )
+            assert page.is_disabled("#remediate-execute-btn")
+
+            page.fill("#remediate-approver", "alice-sre")
+            page.fill("#remediate-note", "Verified diff and dry-run")
+            page.click("#remediate-approve-btn")
+            page.wait_for_function(
+                "() => !document.querySelector('#remediate-execute-btn').disabled",
+                timeout=10000,
+            )
+            page.click("#remediate-execute-btn")
+            page.wait_for_function(
+                "() => document.querySelector('#remediate-exec-outcome').textContent.includes('executed')",
+                timeout=10000,
+            )
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3)
+
+    assert not errors, f"Browser runtime errors detected: {errors}"

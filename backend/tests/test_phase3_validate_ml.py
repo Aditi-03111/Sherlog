@@ -1,0 +1,131 @@
+"""Phase 3 tests: Aegis Validate ML test selection, explanations, fallback, and baseline eval."""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from incident_agent.main import create_app
+from incident_agent.models import TestSelectionRequest
+from incident_agent.validate import (
+    TestSelectionService,
+    build_synthetic_training_history,
+    parse_junit_history,
+)
+
+
+def test_insufficient_history_uses_explicit_deterministic_fallback():
+    service = TestSelectionService(historical_records=[], min_training_samples=12)
+    req = TestSelectionRequest(
+        changed_files=["services/checkout/db.py"],
+        affected_services=["checkout"],
+    )
+    res = service.select_tests(req)
+    assert res.selection_mode == "deterministic_fallback"
+    assert res.fallback_reason is not None
+    assert "insufficient" in res.fallback_reason.lower()
+    assert res.selected_tests
+    top = res.selected_tests[0]
+    assert top.reasons
+    assert "checkout" in " ".join(top.services + top.reasons).lower()
+    # Playwright must NOT be selected for backend DB change
+    assert all(t.runner != "playwright" for t in res.selected_tests)
+
+
+def test_sklearn_ml_selection_ranks_relevant_tests_with_explanations():
+    history = build_synthetic_training_history()
+    service = TestSelectionService(historical_records=history, min_training_samples=12)
+    req = TestSelectionRequest(
+        changed_files=["backend/src/incident_agent/llm/gemini.py"],
+        changed_components=["llm"],
+        affected_services=["gemini"],
+        previous_failures=["backend/tests/test_llm.py"],
+    )
+    res = service.select_tests(req, include_baseline_eval=True)
+    assert res.selection_mode == "sklearn_logistic"
+    assert res.fallback_reason is None
+    assert res.selected_tests
+    selected_ids = [t.test_id for t in res.selected_tests]
+    assert "backend/tests/test_llm.py" in selected_ids
+    llm_entry = next(t for t in res.selected_tests if t.test_id == "backend/tests/test_llm.py")
+    assert llm_entry.reasons
+    assert llm_entry.feature_contributions
+    assert res.baseline_comparison is not None
+    assert res.baseline_comparison.ml_active is True
+    assert res.baseline_comparison.sample_count == len(history)
+
+
+def test_playwright_selected_only_when_ui_files_or_frontend_affected():
+    history = build_synthetic_training_history()
+    service = TestSelectionService(historical_records=history, min_training_samples=12)
+
+    backend_res = service.select_tests(
+        TestSelectionRequest(
+            changed_files=["backend/src/incident_agent/store.py"],
+            affected_services=["postgres"],
+        )
+    )
+    assert all(t.runner != "playwright" for t in backend_res.selected_tests)
+
+    ui_res = service.select_tests(
+        TestSelectionRequest(
+            changed_files=["frontend/app.js"],
+            affected_services=["frontend"],
+        )
+    )
+    assert any(t.runner == "playwright" for t in ui_res.selected_tests)
+
+
+def test_high_risk_change_triggers_broad_regression_coverage():
+    service = TestSelectionService(historical_records=[])
+    res = service.select_tests(
+        TestSelectionRequest(
+            changed_files=["pyproject.toml"],
+            affected_services=["api"],
+            include_playwright=False,
+        )
+    )
+    assert res.high_risk_change is True
+    assert len(res.selected_tests) >= 9
+
+
+def test_junit_history_parser_reads_outcomes_without_synthesizing_labels(tmp_path):
+    xml = tmp_path / "junit.xml"
+    xml.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<testsuite tests="3">
+  <testcase classname="tests.test_store" name="test_pool" time="0.125"/>
+  <testcase classname="tests.test_api" name="test_latency" time="0.450">
+    <failure message="assertion failed">trace</failure>
+  </testcase>
+  <testcase classname="tests.test_ui" name="test_skip">
+    <skipped message="skipped"/>
+  </testcase>
+</testsuite>""",
+        encoding="utf-8",
+    )
+    records = parse_junit_history(
+        xml,
+        commit_sha="abc1234",
+        changed_files=["backend/src/incident_agent/store.py"],
+        affected_services=["api"],
+    )
+    assert len(records) == 3
+    assert records[0].outcome == "passed" and records[0].duration_ms == 125.0
+    assert records[1].outcome == "failed" and records[1].duration_ms == 450.0
+    assert records[2].outcome == "skipped" and records[2].duration_ms is None
+
+
+def test_validate_select_api_endpoint():
+    client = TestClient(create_app())
+    resp = client.post(
+        "/validate/select?use_benchmark_history=true&include_baseline_eval=true",
+        json={
+            "changed_files": ["backend/src/incident_agent/collectors/jaeger.py"],
+            "affected_services": ["jaeger", "api"],
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["selection_mode"] == "sklearn_logistic"
+    assert body["selected_tests"]
+    assert body["baseline_comparison"]["ml_active"] is True

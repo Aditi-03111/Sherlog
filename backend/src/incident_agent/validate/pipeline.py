@@ -1,0 +1,235 @@
+"""Fix validation pipeline connecting Aegis Investigate and Aegis Validate."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from ..models import (
+    ProposedFix,
+    RemediationType,
+    Report,
+    TestCaseResult,
+    ValidateReportRequest,
+    ValidationReport,
+)
+from .runner import IsolatedTestRunner
+from .selector import (
+    TestSelectionService,
+    build_selection_request_from_report,
+    build_synthetic_training_history,
+)
+
+
+def generate_proposed_fix(report: Report) -> ProposedFix:
+    """Derive a structured fix preview and before/after config diff from a Report."""
+    rc = report.root_cause
+    svc = report.incident.service or "api"
+    ns = report.incident.namespace or "default"
+    action = rc.recommended_action
+
+    suspected = None
+    if report.change_attribution and report.change_attribution.suspected_change_id:
+        suspected = next(
+            (
+                c
+                for c in report.change_attribution.changes
+                if c.change_id == report.change_attribution.suspected_change_id
+            ),
+            None,
+        )
+
+    changed_files = list(suspected.changed_files) if suspected else []
+    if action == RemediationType.ROLLBACK and suspected is not None:
+        target_svc = (suspected.affected_services or [svc])[0]
+        before_cfg: dict[str, object] = {
+            "deployment_id": suspected.deployment_id or suspected.change_id,
+            "commit_sha": suspected.commit_sha or "current",
+        }
+        after_cfg: dict[str, object] = {
+            "deployment_id": f"rollback_{suspected.change_id}",
+            "commit_sha": "previous_known_good",
+        }
+        diff_lines = [
+            f"--- a/services/{target_svc}/release.yaml",
+            f"+++ b/services/{target_svc}/release.yaml",
+            f"-active_change: {suspected.change_id}",
+            "+active_change: previous_known_good",
+        ]
+        if suspected.config_changes:
+            for item in suspected.config_changes[:4]:
+                if "SQLALCHEMY_POOL_SIZE" in item and "5" in item:
+                    before_cfg["SQLALCHEMY_POOL_SIZE"] = 5
+                    after_cfg["SQLALCHEMY_POOL_SIZE"] = 20
+                    diff_lines.extend(["-SQLALCHEMY_POOL_SIZE = 5", "+SQLALCHEMY_POOL_SIZE = 20"])
+                    break
+        return ProposedFix(
+            action_type=RemediationType.ROLLBACK,
+            target_service=target_svc,
+            namespace=ns,
+            title=f"Rollback {target_svc} change {suspected.change_id}",
+            summary=rc.recommendation_detail or f"Revert change {suspected.change_id} on {target_svc}.",
+            changed_files=changed_files or [f"services/{target_svc}/config.py"],
+            before_config=before_cfg,
+            after_config=after_cfg,
+            config_diff="\n".join(diff_lines),
+            impact_assessment=(
+                f"Reverts {target_svc} in namespace '{ns}' to prior validated artifact/config; "
+                "brief rolling restart expected."
+            ),
+            rollback_plan=f"Re-apply {suspected.change_id} if rollback does not resolve symptoms.",
+            risk_level="low",
+        )
+
+    if action == RemediationType.SCALE:
+        before_mem = "256Mi"
+        after_mem = "512Mi"
+        return ProposedFix(
+            action_type=RemediationType.SCALE,
+            target_service=svc,
+            namespace=ns,
+            title=f"Scale memory limits for {svc}",
+            summary=rc.recommendation_detail or f"Increase memory limit for {svc} from {before_mem} to {after_mem}.",
+            changed_files=changed_files or [f"k8s/{svc}/deployment.yaml"],
+            before_config={"resources.limits.memory": before_mem, "replicas": 2},
+            after_config={"resources.limits.memory": after_mem, "replicas": 3},
+            config_diff=(
+                f"--- a/k8s/{svc}/deployment.yaml\n"
+                f"+++ b/k8s/{svc}/deployment.yaml\n"
+                f"-      memory: {before_mem}\n"
+                f"+      memory: {after_mem}\n"
+                "-  replicas: 2\n"
+                "+  replicas: 3"
+            ),
+            impact_assessment=(
+                f"Triggers rolling update of {svc} in '{ns}' with higher memory headroom."
+            ),
+            rollback_plan="Revert deployment manifest limits to 256Mi and 2 replicas.",
+            risk_level="medium",
+        )
+
+    if action == RemediationType.RESTART:
+        return ProposedFix(
+            action_type=RemediationType.RESTART,
+            target_service=svc,
+            namespace=ns,
+            title=f"Controlled rollout restart for {svc}",
+            summary=rc.recommendation_detail or f"Perform rolling restart of {svc} pods in {ns}.",
+            changed_files=changed_files or [f"k8s/{svc}/deployment.yaml"],
+            before_config={"rollout_restart_annotation": "none"},
+            after_config={"rollout_restart_annotation": "aegis-remediation-pending"},
+            config_diff=(
+                f"--- a/k8s/{svc}/deployment.yaml\n"
+                f"+++ b/k8s/{svc}/deployment.yaml\n"
+                "+        aegis.io/restartedAt: pending-approval"
+            ),
+            impact_assessment=f"Recycles pods in {svc} ({ns}) one by one honoring PodDisruptionBudget.",
+            rollback_plan="Pause rollout if readiness probes fail on new pods.",
+            risk_level="low",
+        )
+
+    return ProposedFix(
+        action_type=action,
+        target_service=svc,
+        namespace=ns,
+        title=f"Targeted diagnostic & config verification for {svc}",
+        summary=rc.recommendation_detail or rc.summary,
+        changed_files=changed_files or [f"services/{svc}/config.py"],
+        before_config={"status": "unverified_incident_state"},
+        after_config={"status": "requires_targeted_fix"},
+        config_diff=(
+            f"# No automatic configuration mutation proposed ({action.value}).\n"
+            f"# Inspect {svc} in namespace {ns} before modifying live settings."
+        ),
+        impact_assessment="Read-only diagnostic verification; zero infrastructure impact.",
+        rollback_plan="No state mutated.",
+        risk_level="low",
+    )
+
+
+def run_fix_validation(
+    report: Report,
+    req: ValidateReportRequest | None = None,
+    *,
+    runner: IsolatedTestRunner | None = None,
+    selection_service: TestSelectionService | None = None,
+) -> ValidationReport:
+    """Connect Aegis Investigate -> Fix proposal -> ML test selection -> Isolated execution."""
+    cfg = req or ValidateReportRequest()
+    proposed_fix = generate_proposed_fix(report)
+
+    affected: list[str] = []
+    for svc in [
+        report.incident.service,
+        proposed_fix.target_service,
+    ]:
+        if svc and svc not in affected:
+            affected.append(svc)
+    if report.change_attribution and report.change_attribution.suspected_change_id:
+        for chg in report.change_attribution.changes:
+            if chg.change_id == report.change_attribution.suspected_change_id:
+                for svc in chg.affected_services:
+                    if svc not in affected:
+                        affected.append(svc)
+    if not affected:
+        affected = ["api"]
+
+    sel_req = build_selection_request_from_report(
+        affected_services=affected,
+        changed_files=proposed_fix.changed_files,
+        code_change_metadata={"action_type": proposed_fix.action_type.value},
+        budget_ms=cfg.budget_ms,
+    )
+    sel_req.max_tests = cfg.max_tests
+    sel_req.include_playwright = cfg.include_playwright
+
+    if selection_service is None:
+        history = build_synthetic_training_history() if cfg.use_benchmark_history else []
+        selection_service = TestSelectionService(historical_records=history)
+
+    selection = selection_service.select_tests(sel_req)
+    test_runner = runner or IsolatedTestRunner(timeout_seconds=cfg.timeout_seconds)
+    results, env_meta = test_runner.execute_selected(selection.selected_tests)
+
+    passed = sum(1 for r in results if r.status == "passed")
+    failed = sum(1 for r in results if r.status in ("failed", "error", "timeout", "rejected"))
+    skipped = sum(1 for r in results if r.status == "skipped")
+    incomplete = sum(1 for r in results if r.status == "incomplete")
+    total_dur = round(sum(r.duration_ms for r in results), 2)
+
+    if failed > 0:
+        overall: str = "fail"
+    elif incomplete > 0 or (passed == 0 and len(results) == 0) or (passed == 0 and skipped > 0):
+        overall = "incomplete"
+    else:
+        overall = "pass"
+
+    summary = (
+        f"Validation {overall.upper()}: {passed} passed, {failed} failed, "
+        f"{skipped} skipped, {incomplete} incomplete across {len(selection.selected_tests)} "
+        f"selected target(s) ({total_dur} ms)."
+    )
+
+    return ValidationReport(
+        report_id=report.id,
+        proposed_fix=proposed_fix,
+        affected_services=affected,
+        selection=selection,
+        test_results=results,
+        status=overall,  # type: ignore[arg-type]
+        passed_count=passed,
+        failed_count=failed,
+        skipped_count=skipped,
+        incomplete_count=incomplete,
+        total_duration_ms=total_dur,
+        summary=summary,
+        isolated_environment=env_meta,
+    )
+
+
+def summarize_test_results(results: list[TestCaseResult]) -> dict[str, Optional[float | int]]:
+    return {
+        "total": len(results),
+        "passed": sum(1 for r in results if r.status == "passed"),
+        "failed": sum(1 for r in results if r.status in ("failed", "error", "timeout", "rejected")),
+        "duration_ms": round(sum(r.duration_ms for r in results), 2),
+    }

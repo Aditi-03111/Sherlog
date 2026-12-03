@@ -1,4 +1,4 @@
-/* Sherlog — Frontend Console Logic */
+/* AEGIS — SRE Incident Workbench Logic */
 
 (() => {
   "use strict";
@@ -8,6 +8,7 @@
   // -------------------------------------------------------------------------
   const state = {
     currentReport: null,
+    activeTab: "investigate",
     reportsPage: { total: 0, limit: 20, offset: 0, items: [] },
     previewMode: "markdown", // "markdown" | "json"
     previewContent: "",
@@ -117,7 +118,7 @@
 
     const currentTheme = () => {
       try {
-        return localStorage.getItem("sherlog-theme") || "phosphor";
+        return localStorage.getItem("aegis-theme") || localStorage.getItem("sherlog-theme") || "phosphor";
       } catch (_) {
         return document.documentElement.dataset.t || "phosphor";
       }
@@ -151,6 +152,7 @@
       }
 
       try {
+        localStorage.setItem("aegis-theme", next);
         localStorage.setItem("sherlog-theme", next);
       } catch (_) {}
     };
@@ -167,7 +169,7 @@
     }
 
     window.addEventListener("storage", (e) => {
-      if (e.key === "sherlog-theme") {
+      if (e.key === "aegis-theme" || e.key === "sherlog-theme") {
         applyTheme(e.newValue || "phosphor");
       }
     });
@@ -619,6 +621,23 @@
       rc.recommendation_detail || "No additional remediation notes provided.";
     $("#rca-risk").textContent = rc.risk || "Not specified.";
 
+    // Observed Facts (backend-verified)
+    const obsWrap = $("#observed-facts-wrap");
+    const obsFacts = rc.observed_facts || [];
+    if (obsFacts.length) {
+      obsWrap.hidden = false;
+      $("#rca-observed-facts").replaceChildren(
+        ...obsFacts.map((fact) =>
+          el("li", {}, [
+            el("span", { className: "badge badge-neutral mono", textContent: fact.evidence_id }),
+            ` [${fact.source}${fact.service ? "/" + fact.service : ""}] ${fact.statement}`,
+          ])
+        )
+      );
+    } else {
+      obsWrap.hidden = true;
+    }
+
     const factorsWrap = $("#factors-wrap");
     if (rc.contributing_factors && rc.contributing_factors.length) {
       factorsWrap.hidden = false;
@@ -642,6 +661,7 @@
             title: `Jump to evidence ${refId}`,
           });
           btn.addEventListener("click", () => {
+            switchWorkbenchTab("investigate");
             $("#evidence-source-filter").value = "all";
             $("#evidence-anomalies-only").checked = false;
             renderEvidenceTable();
@@ -658,6 +678,67 @@
     } else {
       refsWrap.hidden = true;
     }
+
+    // Rejected / Hallucinated refs
+    const unverifiedWrap = $("#unverified-refs-wrap");
+    const unverified = rc.unverified_refs || [];
+    if (unverified.length) {
+      unverifiedWrap.hidden = false;
+      $("#rca-unverified-refs").replaceChildren(
+        ...unverified.map((refId) =>
+          el("span", { className: "badge badge-critical mono", textContent: `[REJECTED: ${refId}]` })
+        )
+      );
+    } else {
+      unverifiedWrap.hidden = true;
+    }
+
+    // Alternative hypotheses
+    const altWrap = $("#alternative-hypotheses-wrap");
+    const alts = rc.alternative_hypotheses || [];
+    if (alts.length) {
+      altWrap.hidden = false;
+      $("#rca-alternative-hypotheses").replaceChildren(
+        ...alts.map((alt) =>
+          el("div", { className: "alt-hyp-card" }, [
+            el("div", { className: "similar-item-top" }, [
+              el("strong", { textContent: alt.statement }),
+              el("span", {
+                className: "badge badge-info",
+                textContent: `${Math.round((alt.confidence || 0) * 100)}%`,
+              }),
+            ]),
+            el("div", {
+              className: "rca-detail",
+              textContent:
+                `${alt.rationale || "Alternative explanation"}` +
+                (alt.evidence_refs?.length ? ` · refs: ${alt.evidence_refs.join(", ")}` : ""),
+            }),
+          ])
+        )
+      );
+    } else {
+      altWrap.hidden = true;
+    }
+
+    // Uncertainty notes
+    const uncWrap = $("#uncertainty-wrap");
+    const uncNotes = rc.uncertainty_notes || [];
+    if (uncNotes.length || rc.insufficient_evidence) {
+      uncWrap.hidden = false;
+      const items = [...uncNotes];
+      if (rc.insufficient_evidence && !items.length) {
+        items.push("Insufficient telemetry evidence flagged for confident diagnosis.");
+      }
+      $("#rca-uncertainty-notes").replaceChildren(
+        ...items.map((n) => el("li", { textContent: n }))
+      );
+    } else {
+      uncWrap.hidden = true;
+    }
+
+    renderChangeAttributionPanel(report);
+    renderTracePanel(report);
 
     // Timeline
     const timelineEl = $("#report-timeline");
@@ -723,6 +804,332 @@
     sourceSelect.value = sources.includes(prevSource) ? prevSource : "all";
 
     renderEvidenceTable();
+    renderValidationSection(report);
+    renderRemediationSection(report);
+    updateTabBadges(report);
+    ensureRemediationLoaded(report);
+  }
+
+  function updateTabBadges(report) {
+    const conf = Math.round((report.root_cause?.confidence || 0) * 100);
+    $("#tab-badge-investigate").textContent = `${conf}% RCA`;
+
+    const val = report.validation_report;
+    const valBadge = $("#tab-badge-validate");
+    if (!val) {
+      valBadge.textContent = "NOT RUN";
+    } else {
+      valBadge.textContent = val.status.toUpperCase();
+    }
+
+    const rem = report.remediation_plan;
+    const remBadge = $("#tab-badge-remediate");
+    if (rem) {
+      remBadge.textContent =
+        rem.execution_status === "executed"
+          ? "EXECUTED"
+          : rem.approval_status.toUpperCase();
+    } else {
+      remBadge.textContent = report.approved ? "APPROVED" : "PENDING";
+    }
+  }
+
+  function switchWorkbenchTab(tabName) {
+    state.activeTab = tabName;
+    for (const tab of ["investigate", "validate", "remediate"]) {
+      const btn = $(`#tab-${tab}`);
+      const panel = $(`#workbench-${tab}`);
+      const active = tab === tabName;
+      if (btn) {
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      }
+      if (panel) panel.hidden = !active;
+    }
+  }
+
+  function initWorkbenchTabs() {
+    document.querySelectorAll("[data-workbench-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchWorkbenchTab(btn.dataset.workbenchTab);
+      });
+    });
+  }
+
+  function renderChangeAttributionPanel(report) {
+    const panel = $("#change-attribution-panel");
+    const ca = report.change_attribution;
+    if (!ca || !ca.changes || !ca.changes.length) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    $("#change-attribution-onset").textContent = `Onset: ${formatTimestamp(ca.incident_onset_at)}`;
+    $("#change-attribution-summary").textContent = ca.summary || "";
+
+    const tbody = $("#change-attribution-tbody");
+    tbody.replaceChildren(
+      ...ca.changes.map((chg) => {
+        const isCulprit = chg.classification === "likely_culprit";
+        const isDep = chg.classification === "possible_dependency_contributor";
+        const badgeCls = isCulprit
+          ? "badge-critical"
+          : isDep
+            ? "badge-high"
+            : "badge-neutral";
+        const tsText = [
+          chg.commit_created_at ? `commit: ${formatTimestamp(chg.commit_created_at)}` : null,
+          chg.commit_merged_at ? `merged: ${formatTimestamp(chg.commit_merged_at)}` : null,
+          chg.deployed_at ? `deployed: ${formatTimestamp(chg.deployed_at)}` : "deployed: NOT DEPLOYED",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const detailParts = [el("div", { className: "evidence-summary", textContent: chg.explanation })];
+        if (chg.changed_files && chg.changed_files.length) {
+          detailParts.push(
+            el("div", {
+              className: "panel-hint mono",
+              textContent: `files: ${chg.changed_files.join(", ")}`,
+            })
+          );
+        }
+        if (chg.code_diff || (chg.config_changes && chg.config_changes.length)) {
+          const diffText = chg.code_diff || chg.config_changes.join("\n");
+          detailParts.push(
+            el("details", { className: "evidence-raw-details" }, [
+              el("summary", { textContent: "Inspect code/config diff" }),
+              el("pre", { className: "diff-pre", textContent: diffText }),
+            ])
+          );
+        }
+
+        return el("tr", { className: isCulprit ? "is-anomalous" : "" }, [
+          el("th", { scope: "row", className: "mono", textContent: chg.change_id }),
+          el("td", {}, el("span", { className: `badge ${badgeCls}`, textContent: chg.classification })),
+          el("td", { className: "mono", textContent: `${chg.service_relation} (${chg.temporal_relation})` }),
+          el("td", {}, el("pre", { className: "evidence-detail-text mono", textContent: tsText })),
+          el("td", {}, detailParts),
+        ]);
+      })
+    );
+  }
+
+  function renderTracePanel(report) {
+    const panel = $("#trace-summary-panel");
+    const ts = report.trace_summary;
+    if (!ts || (!ts.backend_available && (!ts.spans || !ts.spans.length))) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    const edges = (ts.observed_service_edges || []).map(([a, b]) => `${a} -> ${b}`).join(" | ");
+    $("#trace-edges-label").textContent = edges || "No cross-service span edges";
+
+    $("#trace-metrics-grid").replaceChildren(
+      ...[
+        ["Traces", String(ts.total_traces)],
+        ["Spans", String(ts.total_spans)],
+        ["Error Traces", String(ts.error_traces)],
+        ["Slowest Span", `${ts.slowest_span_ms} ms`],
+        ["Max DB Latency", `${ts.max_db_latency_ms} ms`],
+      ].map(([lbl, val]) =>
+        el("div", { className: "metric-tile" }, [
+          el("span", { className: "metric-tile-label", textContent: lbl }),
+          el("span", { className: "metric-tile-value mono", textContent: val }),
+        ])
+      )
+    );
+
+    const tbody = $("#trace-spans-tbody");
+    const spans = ts.spans || [];
+    if (!spans.length) {
+      tbody.replaceChildren(
+        el("tr", {}, [
+          el("td", {
+            colspan: "5",
+            className: "empty-hint",
+            textContent: "0 spans returned by tracing backend.",
+          }),
+        ])
+      );
+      return;
+    }
+    tbody.replaceChildren(
+      ...spans.slice(0, 20).map((sp) =>
+        el("tr", { className: sp.error ? "is-anomalous" : "" }, [
+          el("th", { scope: "row", className: "mono", textContent: sp.service_name }),
+          el("td", { className: "mono", textContent: sp.operation_name }),
+          el("td", {
+            className: "mono",
+            textContent: `${sp.span_id}${sp.parent_span_id ? " <- " + sp.parent_span_id : " (root)"}`,
+          }),
+          el("td", {
+            className: "mono",
+            textContent: `${sp.duration_ms}ms${sp.db_latency_ms != null ? " (db: " + sp.db_latency_ms + "ms)" : ""}`,
+          }),
+          el(
+            "td",
+            {},
+            el("span", {
+              className: sp.error ? "badge badge-critical" : "badge badge-ok",
+              textContent: sp.error ? sp.error_message || "ERROR" : "OK",
+            })
+          ),
+        ])
+      )
+    );
+  }
+
+  function renderValidationSection(report) {
+    const val = report.validation_report;
+    const emptyHint = $("#validate-empty-hint");
+    const content = $("#validate-content");
+    if (!val) {
+      emptyHint.hidden = false;
+      content.hidden = true;
+      return;
+    }
+    emptyHint.hidden = true;
+    content.hidden = false;
+
+    const banner = $("#validate-summary-banner");
+    banner.className = `validation-banner ${
+      val.status === "pass" ? "is-pass" : val.status === "fail" ? "is-fail" : "is-warn"
+    }`;
+    banner.textContent = val.summary;
+
+    $("#validate-services").replaceChildren(
+      ...(val.affected_services || []).map((svc) =>
+        el("span", { className: "badge badge-info mono", textContent: svc })
+      )
+    );
+
+    const sel = val.selection || {};
+    $("#validate-selection-meta").textContent =
+      `Mode: ${sel.selection_mode || "deterministic_fallback"} (${sel.model_name || ""})` +
+      (sel.fallback_reason ? ` · Fallback: ${sel.fallback_reason}` : "") +
+      ` · Est. duration: ${sel.estimated_total_duration_ms || 0} ms`;
+
+    $("#validate-selected-tbody").replaceChildren(
+      ...(sel.selected_tests || []).map((t) =>
+        el("tr", {}, [
+          el("th", { scope: "row", className: "mono", textContent: `#${t.priority_rank}` }),
+          el("td", { className: "mono", textContent: t.test_id }),
+          el("td", { className: "mono", textContent: t.runner }),
+          el("td", {
+            className: "mono",
+            textContent: `${Math.round((t.relevance_score || 0) * 100)}% (${t.estimated_duration_ms}ms)`,
+          }),
+          el(
+            "td",
+            {},
+            el(
+              "ul",
+              { className: "reason-list" },
+              (t.reasons || []).map((r) => el("li", { textContent: r }))
+            )
+          ),
+        ])
+      )
+    );
+
+    $("#validate-results-tbody").replaceChildren(
+      ...(val.test_results || []).map((res) => {
+        const cls =
+          res.status === "passed"
+            ? "badge-ok"
+            : res.status === "skipped" || res.status === "incomplete"
+              ? "badge-high"
+              : "badge-critical";
+        return el("tr", { className: res.status === "failed" ? "is-anomalous" : "" }, [
+          el("th", { scope: "row", className: "mono", textContent: res.test_id }),
+          el("td", { className: "mono", textContent: res.runner }),
+          el("td", {}, el("span", { className: `badge ${cls}`, textContent: res.status.toUpperCase() })),
+          el("td", { className: "mono", textContent: `${res.duration_ms} ms` }),
+          el("td", { className: "rca-detail", textContent: res.failure_detail || "—" }),
+        ]);
+      })
+    );
+
+    $("#validate-disclaimer").textContent = val.disclaimer || "";
+  }
+
+  async function ensureRemediationLoaded(report) {
+    if (report.remediation_plan) return;
+    try {
+      const plan = await apiFetch(`/reports/${encodeURIComponent(report.id)}/remediation`);
+      if (state.currentReport && state.currentReport.id === report.id) {
+        state.currentReport.remediation_plan = plan;
+        renderRemediationSection(state.currentReport);
+        updateTabBadges(state.currentReport);
+      }
+    } catch (_) {}
+  }
+
+  function renderRemediationSection(report) {
+    const plan = report.remediation_plan;
+    const banner = $("#remediate-validation-banner");
+    const ackWrap = $("#remediate-ack-wrap");
+    const execBtn = $("#remediate-execute-btn");
+    const execOut = $("#remediate-exec-outcome");
+
+    if (!plan) {
+      banner.className = "validation-banner is-warn";
+      banner.textContent = "Loading remediation plan and configuration diff…";
+      ackWrap.hidden = true;
+      execBtn.disabled = true;
+      return;
+    }
+
+    const vStatus = plan.validation_status || "not_run";
+    banner.className = `validation-banner ${
+      vStatus === "pass" ? "is-pass" : vStatus === "fail" ? "is-fail" : "is-warn"
+    }`;
+    banner.textContent =
+      plan.validation_warning ||
+      `Validation status: ${vStatus.toUpperCase()} — regression checks passed in isolated sandbox.`;
+
+    ackWrap.hidden = vStatus !== "fail";
+    if (vStatus !== "fail") $("#remediate-ack-fail").checked = false;
+
+    $("#remediate-fix-title").textContent =
+      `${plan.title} [${plan.allowlisted_action || "read-only"}] · Approval: ${plan.approval_status.toUpperCase()}`;
+    $("#remediate-fix-summary").textContent = plan.summary || "";
+    $("#remediate-impact").textContent = plan.impact_assessment || "";
+    $("#remediate-rollback").textContent = plan.rollback_plan
+      ? `Rollback: ${plan.rollback_plan}`
+      : "";
+    $("#remediate-config-diff").textContent = plan.config_diff || "# No diff available";
+
+    $("#remediate-dryrun-list").replaceChildren(
+      ...(plan.dry_run_preview || []).map((step) => el("li", { className: "mono", textContent: step }))
+    );
+
+    const canExecute =
+      plan.approval_status === "approved" &&
+      Boolean(plan.allowlisted_action) &&
+      plan.execution_status !== "executed";
+    execBtn.disabled = !canExecute;
+
+    if (plan.execution_outcome) {
+      execOut.hidden = false;
+      execOut.textContent = `Execution (${plan.execution_status}): ${plan.execution_outcome}`;
+    } else {
+      execOut.hidden = true;
+    }
+
+    $("#remediate-audit-tbody").replaceChildren(
+      ...(plan.audit_records || []).map((aud) =>
+        el("tr", {}, [
+          el("th", { scope: "row", className: "mono", textContent: formatTimestamp(aud.timestamp) }),
+          el("td", { className: "mono", textContent: aud.actor }),
+          el("td", { className: "mono", textContent: aud.event }),
+          el("td", { className: "mono", textContent: aud.status }),
+          el("td", { className: "rca-detail", textContent: aud.details }),
+        ])
+      )
+    );
   }
 
   function renderEvidenceTable() {
@@ -1000,6 +1407,7 @@
       if (!report) return;
 
       const decision = form.querySelector('input[name="decision"]:checked')?.value === "approve";
+      const approver = ($("#approval-approver")?.value || "sre-operator").trim() || "sre-operator";
       const note = $("#approval-note").value.trim();
       const submitBtn = $("#approval-submit-btn");
       submitBtn.disabled = true;
@@ -1009,7 +1417,7 @@
         const updated = await apiFetch(`/reports/${encodeURIComponent(report.id)}/approval`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ approved: decision, note }),
+          body: JSON.stringify({ approved: decision, approver, note }),
         });
         dialog.close("submitted");
         renderReport(updated);
@@ -1151,6 +1559,141 @@
     });
   }
 
+  function initValidateSection() {
+    const btn = $("#run-validate-btn");
+    const progress = $("#validate-progress");
+    const label = $("#run-validate-label");
+    if (!btn) return;
+
+    btn.addEventListener("click", async () => {
+      const report = state.currentReport;
+      if (!report) return;
+      const spinner = btn.querySelector(".btn-spinner");
+      btn.disabled = true;
+      if (spinner) spinner.hidden = false;
+      label.textContent = "Validating…";
+      progress.hidden = false;
+      progress.className = "form-feedback";
+      progress.textContent = "Selecting regression tests and running isolated sandbox suite…";
+
+      try {
+        const useHist = Boolean($("#validate-use-history")?.checked);
+        const validation = await apiFetch(
+          `/reports/${encodeURIComponent(report.id)}/validate`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              max_tests: 3,
+              budget_ms: 5000.0,
+              use_benchmark_history: useHist,
+            }),
+          }
+        );
+        state.currentReport.validation_report = validation;
+        state.currentReport.remediation_plan = null;
+        renderValidationSection(state.currentReport);
+        await ensureRemediationLoaded(state.currentReport);
+        updateTabBadges(state.currentReport);
+        progress.className = `form-feedback ${validation.status === "pass" ? "success" : "error"}`;
+        progress.textContent = validation.summary;
+      } catch (err) {
+        progress.className = "form-feedback error";
+        progress.textContent = `Validation failed: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        if (spinner) spinner.hidden = true;
+        label.textContent = "Run Fix Validation";
+      }
+    });
+  }
+
+  function initRemediateSection() {
+    const feedback = $("#remediate-feedback");
+    const showRemFeedback = (msg, kind = "success") => {
+      if (!feedback) return;
+      feedback.hidden = false;
+      feedback.className = `form-feedback ${kind}`;
+      feedback.textContent = msg;
+    };
+
+    $("#remediate-dryrun-btn")?.addEventListener("click", async () => {
+      const report = state.currentReport;
+      if (!report) return;
+      const actor = ($("#remediate-approver")?.value || "sre-operator").trim() || "sre-operator";
+      try {
+        const plan = await apiFetch(
+          `/reports/${encodeURIComponent(report.id)}/remediation/dry-run?actor=${encodeURIComponent(actor)}`,
+          { method: "POST" }
+        );
+        state.currentReport.remediation_plan = plan;
+        renderRemediationSection(state.currentReport);
+        updateTabBadges(state.currentReport);
+        showRemFeedback("Dry-run preview recorded; zero state mutated.", "success");
+      } catch (err) {
+        showRemFeedback(`Dry-run failed: ${err.message}`, "error");
+      }
+    });
+
+    const submitDecision = async (approved) => {
+      const report = state.currentReport;
+      if (!report) return;
+      const approver = ($("#remediate-approver")?.value || "sre-operator").trim() || "sre-operator";
+      const note = ($("#remediate-note")?.value || "").trim();
+      const ack = Boolean($("#remediate-ack-fail")?.checked);
+      try {
+        const plan = await apiFetch(
+          `/reports/${encodeURIComponent(report.id)}/remediation/decision`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              approved,
+              approver,
+              note,
+              acknowledge_validation_failure: ack,
+            }),
+          }
+        );
+        state.currentReport.approved = approved;
+        state.currentReport.remediation_plan = plan;
+        renderReport(state.currentReport);
+        await loadReports(state.reportsPage.offset);
+        showRemFeedback(
+          `Decision recorded (${approved ? "APPROVED" : "REJECTED"}) by ${approver}.`,
+          approved ? "success" : "error"
+        );
+      } catch (err) {
+        showRemFeedback(`Decision blocked: ${err.message}`, "error");
+      }
+    };
+
+    $("#remediate-approve-btn")?.addEventListener("click", () => submitDecision(true));
+    $("#remediate-reject-btn")?.addEventListener("click", () => submitDecision(false));
+
+    $("#remediate-execute-btn")?.addEventListener("click", async () => {
+      const report = state.currentReport;
+      if (!report) return;
+      const actor = ($("#remediate-approver")?.value || "sre-operator").trim() || "sre-operator";
+      try {
+        const plan = await apiFetch(
+          `/reports/${encodeURIComponent(report.id)}/remediation/execute`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ actor, dry_run: false }),
+          }
+        );
+        state.currentReport.remediation_plan = plan;
+        renderRemediationSection(state.currentReport);
+        updateTabBadges(state.currentReport);
+        showRemFeedback("Allowlisted remediation executed in isolated demo environment.", "success");
+      } catch (err) {
+        showRemFeedback(`Execution blocked: ${err.message}`, "error");
+      }
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Boot
   // -------------------------------------------------------------------------
@@ -1162,7 +1705,10 @@
 
     initThemeToggle();
     initDialogLightDismissFallback();
+    initWorkbenchTabs();
     initInvestigationForm();
+    initValidateSection();
+    initRemediateSection();
     initApprovalDialog();
     initPreviewDialog();
     initFiltersAndHistory();

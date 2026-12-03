@@ -72,6 +72,36 @@ def report_to_markdown(report: Report) -> str:
             lines.append(f"- {factor}")
         lines.append("")
 
+    if rc.observed_facts:
+        lines.append("### Verified Observed Facts")
+        lines.append("")
+        for fact in rc.observed_facts:
+            svc = f" ({fact.service})" if fact.service else ""
+            lines.append(
+                f"- `{fact.evidence_id}` [{fact.source}{svc} @ {fact.timestamp.isoformat()}]: {fact.statement}"
+            )
+        lines.append("")
+
+    if rc.alternative_hypotheses:
+        lines.append("### Alternative Hypotheses")
+        lines.append("")
+        for hyp in rc.alternative_hypotheses:
+            refs = ", ".join(f"`{r}`" for r in hyp.evidence_refs) or "none"
+            lines.append(
+                f"- ({round(hyp.confidence * 100)}%) {hyp.statement} [evidence: {refs}]"
+            )
+        lines.append("")
+
+    if rc.uncertainty_notes or rc.insufficient_evidence:
+        lines.append("### Uncertainty & Evidence Gaps")
+        lines.append("")
+        lines.append(
+            f"- **Insufficient evidence flagged:** {'Yes' if rc.insufficient_evidence else 'No'}"
+        )
+        for note in rc.uncertainty_notes:
+            lines.append(f"- {note}")
+        lines.append("")
+
     if report.similar_incidents:
         lines.append("## Similar Past Incidents")
         lines.append("")
@@ -96,6 +126,69 @@ def report_to_markdown(report: Report) -> str:
                 f"| {cs.source} | {cs.status.value} | {cs.findings_count} | "
                 f"{cs.anomalous_count} | {err} |"
             )
+        lines.append("")
+
+    if report.change_attribution and report.change_attribution.changes:
+        ca = report.change_attribution
+        lines.append("## Change-Aware Attribution")
+        lines.append("")
+        lines.append(f"- **Incident onset:** {ca.incident_onset_at.isoformat()}")
+        lines.append(f"- **Summary:** {ca.summary}")
+        lines.append("")
+        lines.append("| Change | Source | Classification | Relation | Deployed At | Services |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for chg in ca.changes:
+            dep_str = chg.deployed_at.isoformat() if chg.deployed_at else "NOT DEPLOYED"
+            svcs = ", ".join(chg.affected_services) or "—"
+            lines.append(
+                f"| `{chg.change_id}` | {chg.source} | {chg.classification} | "
+                f"{chg.service_relation} | {dep_str} | {svcs} |"
+            )
+        lines.append("")
+
+    if report.trace_summary and report.trace_summary.backend_available:
+        ts = report.trace_summary
+        lines.append("## Distributed Trace Summary")
+        lines.append("")
+        lines.append(
+            f"- **Traces:** {ts.total_traces} | **Spans:** {ts.total_spans} | "
+            f"**Errors:** {ts.error_traces} | **Max Span:** {ts.slowest_span_ms} ms | "
+            f"**Max DB Latency:** {ts.max_db_latency_ms} ms"
+        )
+        if ts.observed_service_edges:
+            edges = ", ".join(f"`{a} -> {b}`" for a, b in ts.observed_service_edges)
+            lines.append(f"- **Observed Call Edges:** {edges}")
+        lines.append("")
+
+    if report.validation_report:
+        vr = report.validation_report
+        lines.append("## Aegis Validate — Regression Verification")
+        lines.append("")
+        lines.append(f"- **Status:** {vr.status.upper()}")
+        lines.append(f"- **Proposed Fix:** {vr.proposed_fix.title}")
+        lines.append(
+            f"- **Results:** {vr.passed_count} passed, {vr.failed_count} failed, "
+            f"{vr.skipped_count} skipped, {vr.incomplete_count} incomplete ({vr.total_duration_ms} ms)"
+        )
+        lines.append(f"- **Selection Mode:** {vr.selection.selection_mode}")
+        lines.append(f"- **Caveat:** {vr.disclaimer}")
+        lines.append("")
+
+    if report.remediation_plan:
+        rp = report.remediation_plan
+        lines.append("## Aegis Remediate — Human-Controlled Recovery Plan")
+        lines.append("")
+        lines.append(f"- **Plan:** {rp.title} (`{rp.allowlisted_action or 'read-only'}`)")
+        lines.append(
+            f"- **Approval:** {rp.approval_status.upper()}"
+            + (f" by `{rp.approved_by}` at {rp.approved_at.isoformat()}" if rp.approved_by and rp.approved_at else "")
+        )
+        lines.append(f"- **Validation Status:** {rp.validation_status.upper()}")
+        if rp.validation_warning:
+            lines.append(f"- **Validation Warning:** {rp.validation_warning}")
+        lines.append(f"- **Execution Status:** {rp.execution_status}")
+        if rp.execution_outcome:
+            lines.append(f"- **Outcome:** {rp.execution_outcome}")
         lines.append("")
 
     if report.evidence:

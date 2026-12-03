@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sherlog — Investigate incidents from the terminal</title>
-<meta name="description" content="Sherlog — automated cloud-native incident investigation from your terminal and web console.">
+<title>AEGIS — Evidence-Grounded Root-Cause Intelligence</title>
+<meta name="description" content="AEGIS (Veronica Protocol) — Evidence-grounded root-cause intelligence, ML test validation, and human-controlled remediation for cloud-native systems.">
 <script>
   try {
-    const t = localStorage.getItem("sherlog-theme");
+    const t = localStorage.getItem("aegis-theme") || localStorage.getItem("sherlog-theme");
     if (t && t !== "phosphor") document.documentElement.dataset.t = t;
   } catch (_) {}
 </script>
@@ -113,26 +113,26 @@ footer pre{font:10px/1.15 var(--mono);color:var(--ac)}
 <body data-x>
 <nav>
   <div class="w">
-    <a class="logo" href="/"><b>&gt;_</b> sherlog</a>
+    <a class="logo" href="/"><b>&gt;_</b> aegis</a>
     <div class="l">
-      <a href="/ui">[console]</a>
+      <a href="/ui">[workbench]</a>
       <a href="#workflow">[workflow]</a>
-      <a href="#platform">[collectors]</a>
+      <a href="#platform">[modules]</a>
       <a href="#modes">[modes]</a>
       <a href="/docs" target="_blank" rel="noopener">[api docs ↗]</a>
     </div>
-    <a class="gs" href="/ui">open console</a>
+    <a class="gs" href="/ui">open workbench</a>
   </div>
 </nav>
 
 <section class="w g hero">
  <div>
   <div class="badge" id="status-badge">AGENT ONLINE — CHECKING MODE</div>
-  <h1>Investigate incidents from the <em>terminal.</em></h1>
-  <p class="sub">Sherlog automates the first pass of production incident triage — collecting Prometheus metrics, Alertmanager alerts, Loki logs, Kubernetes events, GitHub commits and Jenkins builds before you open Grafana.</p>
+  <h1>Evidence-grounded <em>root cause.</em></h1>
+  <p class="sub">AEGIS (evolved from Sherlog by Team Veronica Protocol for CODERED '26) investigates metrics, logs, OTel/Jaeger traces, Kubernetes rollouts &amp; commits, validates fixes with ML-selected regression tests, and gates remediation behind SRE approval.</p>
   <div class="btns">
-    <button type="button" class="cmd" data-copy="sherlog &quot;Production API latency increased to 8 seconds&quot; --service api --severity critical">$ sherlog "API latency" <i>COPY</i></button>
-    <a class="out" href="/ui">[ launch console ]</a>
+    <button type="button" class="cmd" data-copy="aegis &quot;Production API latency increased to 8 seconds&quot; --service api --severity critical">$ aegis "API latency" <i>COPY</i></button>
+    <a class="out" href="/ui">[ launch workbench ]</a>
   </div>
  </div>
  <div class="pn">
@@ -146,36 +146,32 @@ footer pre{font:10px/1.15 var(--mono);color:var(--ac)}
 <section class="w sec g" id="workflow">
  <div>
   <div class="lab">// 01 — WORKFLOW</div>
-  <h2>One alert in. Full root cause out.</h2>
-  <p class="p2">Trigger an investigation from the CLI, FastAPI or web console. Sherlog runs plan → memory → collect → reason (auto-recollecting if confidence is below 50%), then waits for explicit engineer approval.</p>
+  <h2>Investigate. Validate. Remediate.</h2>
+  <p class="p2">AEGIS unifies change-aware root-cause localization, Scikit-learn regression test selection in isolated sandboxes, and human-controlled recovery previews with full audit trails.</p>
  </div>
  <div class="term" style="align-self:center">
-  <div class="th"><s></s><s></s><s></s><span>~/sherlog — zsh</span></div>
-<pre><span class="a">❯</span> sherlog "Production API latency increased to 8 seconds" --service api --severity critical
-<span class="a">→</span> memory: no similar past incidents found
-<span class="a">→</span> prometheus: 3 findings, 1 anomalous (p99=8.1s)
-<span class="a">→</span> alertmanager: 2 findings, 1 anomalous (HighLatency)
-<span class="a">→</span> loki: 2 findings, 2 anomalous (database connection timeout)
-<span class="a">→</span> kubernetes: 2 findings, 1 anomalous (readiness latency ↑)
-<span class="a">→</span> github: 1 findings, 1 anomalous (commit a1b2c3d · 8m ago)
-<span class="a">→</span> jenkins: 1 findings, 0 anomalous
-<span class="a">●</span> <span class="a">reasoning [90%]: recent deployment likely introduced regression</span>
-<span class="a">❯</span> recommendation: ROLLBACK (low risk)
-<span class="m">Human approval required — nothing was executed.</span>
+  <div class="th"><s></s><s></s><s></s><span>~/aegis — zsh</span></div>
+<pre><span class="a">❯</span> aegis "Production API latency increased to 8 seconds" --service api --severity critical
+<span class="a">→</span> prometheus + alertmanager + loki + jaeger: 4 signals correlated
+<span class="a">→</span> change-aware: dep_412_prod (pre-onset, direct) · innocent frontend excluded
+<span class="a">●</span> <span class="a">gemini [92%]: SQLALCHEMY_POOL_SIZE 20→5 verified via [ev_1] [ev_4] [ev_6]</span>
+<span class="a">→</span> aegis validate: selected 2 regression tests in sandbox → PASS
+<span class="a">❯</span> aegis remediate: rollback preview ready (dry-run verified)
+<span class="m">Human approval required — zero autonomous mutations.</span>
 <span class="a">❯</span> <span class="cur"></span></pre>
  </div>
 </section>
 
 <section class="w" id="platform" style="padding-top:24px">
- <div class="lab">// 02 — COLLECTORS &amp; ENGINE</div>
- <h2 style="max-width:780px">Six collectors. One reasoning graph.</h2>
+ <div class="lab">// 02 — THREE INTEGRATED MODULES</div>
+ <h2 style="max-width:780px">Seven collectors. Three SRE modules.</h2>
  <div class="grid">
-  <div class="cell"><div class="pv"><span id="sc"></span></div><small>01</small><h3>Kubernetes events &amp; pods</h3><p>Inspects pod restarts, OOMKills, readiness probe latency and cluster warning events across namespaces.</p></div>
-  <div class="cell"><div class="pv"><div class="bars" id="bars"></div></div><small>02</small><h3>Prometheus &amp; Alertmanager</h3><p>Queries p99 latency, CPU and memory utilization alongside active firing alerts for the affected service.</p></div>
-  <div class="cell"><div class="pv"><div class="dots" id="dots"></div></div><small>03</small><h3>Loki, GitHub &amp; Jenkins</h3><p>Correlates error log spikes with recent GitHub commits, deployments and Jenkins pipeline build status.</p></div>
-  <div class="cell"><div class="pv"><span id="key"></span></div><small>04</small><h3>Pluggable LLM reasoning</h3><p>Bring your own key for Gemini, OpenAI or Anthropic — or run offline with the rule-based engine.</p></div>
-  <div class="cell"><div class="pv"><div class="bin" id="bin"></div></div><small>05</small><h3>Incident memory &amp; retry</h3><p>Surfaces similar past reports from memory and re-collects evidence automatically if confidence &lt; 50%.</p></div>
-  <div class="cell"><div class="pv"><span>HUMAN GATE &nbsp;<span style="color:var(--ac)">0 AUTO-EXEC</span></span></div><small>06</small><h3>Human-in-the-loop gate</h3><p>Nothing auto-executes. Engineers inspect evidence, export Markdown/JSON and record approve or reject notes.</p></div>
+  <div class="cell"><div class="pv"><span id="sc"></span></div><small>01 · INVESTIGATE</small><h3>Change-aware attribution</h3><p>Distinguishes commit creation, PR merge, deployment rollout, and incident onset times; excludes innocent &amp; post-onset deploys.</p></div>
+  <div class="cell"><div class="pv"><div class="bars" id="bars"></div></div><small>02 · TELEMETRY &amp; TRACES</small><h3>Prometheus, Loki &amp; Jaeger</h3><p>Correlates metrics, error logs, Kubernetes OOMKills/rollouts, and OpenTelemetry trace spans with DB latency tracking.</p></div>
+  <div class="cell"><div class="pv"><div class="dots" id="dots"></div></div><small>03 · EVIDENCE CITATION</small><h3>Verified Gemini JSON</h3><p>Separates observed facts from AI hypotheses, flags unverified citations, and reports alternative explanations &amp; uncertainty.</p></div>
+  <div class="cell"><div class="pv"><span id="key"></span></div><small>04 · AEGIS VALIDATE</small><h3>ML regression test selection</h3><p>Uses Scikit-learn with explainable feature contributions &amp; deterministic fallback; runs pytest &amp; relevant Playwright in isolation.</p></div>
+  <div class="cell"><div class="pv"><div class="bin" id="bin"></div></div><small>05 · AEGIS REMEDIATE</small><h3>Dry-run &amp; approval gate</h3><p>Presents config diffs, validation results, and dry-run previews; blocks execution unless explicitly approved by an SRE.</p></div>
+  <div class="cell"><div class="pv"><span>HUMAN GATE &nbsp;<span style="color:var(--ac)">0 AUTO-EXEC</span></span></div><small>06 · SECURITY</small><h3>Audit logs &amp; redaction</h3><p>Redacts secrets, enforces read-only K8s RBAC by default, supports API bearer auth, and records immutable audit trails.</p></div>
  </div>
 </section>
 
@@ -184,45 +180,44 @@ footer pre{font:10px/1.15 var(--mono);color:var(--ac)}
 <section class="w sec g" style="padding-top:60px">
  <div>
   <div class="lab">// 03 — LIVE REPORTS &amp; PIPELINE</div>
-  <h2>Triage, recorded.</h2>
-  <p class="p2">Every stage of the LangGraph / sequential pipeline is traced in the report timeline. Recent server investigations appear here live — click any to open in the console.</p>
+  <h2>Triage, validated &amp; audited.</h2>
+  <p class="p2">Every stage from evidence collection to validation and remediation approval is recorded. Recent investigations appear live — click any to inspect in the Aegis Workbench.</p>
  </div>
  <div class="cl" id="recent-reports-list">
-  <div class="row"><b>01 · PLAN</b><em style="font-style:normal">Intake incident title, severity, service, namespace &amp; labels</em><span>ready</span></div>
-  <div class="row"><b>02 · MEMORY</b><em style="font-style:normal">Match similar past reports stored in memory / Redis</em><span>ready</span></div>
-  <div class="row"><b>03 · COLLECT</b><em style="font-style:normal">Prometheus, Alertmanager, Loki, Kubernetes, GitHub, Jenkins</em><span>ready</span></div>
-  <div class="row"><b>04 · REASON</b><em style="font-style:normal">Confidence score, contributing factors &amp; risk assessment</em><span>ready</span></div>
-  <div class="row"><b>05 · APPROVE</b><em style="font-style:normal">Human-in-the-loop sign-off + Markdown/JSON report export</em><span>gate</span></div>
+  <div class="row"><b>01 · INVESTIGATE</b><em style="font-style:normal">Metrics, logs, OTel traces, K8s rollouts &amp; change correlation</em><span>ready</span></div>
+  <div class="row"><b>02 · GROUND</b><em style="font-style:normal">Observed facts vs Gemini hypotheses + backend citation verification</em><span>ready</span></div>
+  <div class="row"><b>03 · VALIDATE</b><em style="font-style:normal">ML test selection + isolated pytest/Playwright execution</em><span>ready</span></div>
+  <div class="row"><b>04 · REMEDIATE</b><em style="font-style:normal">Config diff, dry-run preview, approval gate &amp; audit trail</em><span>gate</span></div>
  </div>
 </section>
 
 <section class="w" id="modes" style="padding-top:40px">
  <div class="lab">// 04 — MODES &amp; DEPLOYMENT</div>
- <h2 id="scr" data-t="Offline mock or full production stack.">Offline mock or full production stack.</h2>
+ <h2 id="scr" data-t="Strict LIVE or offline MOCK.">Strict LIVE or offline MOCK.</h2>
  <div class="pr">
-  <div class="card"><div class="n">offline mock</div><div class="pz">0 key</div><div class="u">zero infrastructure</div><ul><li>synthetic telemetry collectors</li><li>offline rule-based reasoning</li><li>CLI + FastAPI + web console</li></ul><a href="/ui">[ try in console ]</a></div>
-  <div class="card pro"><span class="tag">RECOMMENDED</span><div class="n">live stack</div><div class="pz">BYOK</div><div class="u">gemini · openai · anthropic</div><ul><li>live Prometheus, Loki &amp; K8s</li><li>GitHub &amp; Jenkins correlation</li><li>Redis + PostgreSQL persistence</li><li>human approval audit trail</li></ul><a href="/ui">[ open console ]</a></div>
-  <div class="card"><div class="n">api + docker</div><div class="pz">:8000</div><div class="u">docker compose up</div><ul><li>POST /investigate</li><li>GET /reports/{id}/markdown</li><li>POST /reports/{id}/approval</li><li>OpenAPI docs at /docs</li></ul><a href="/docs" target="_blank" rel="noopener">[ open api docs ]</a></div>
+  <div class="card"><div class="n">offline mock</div><div class="pz">0 key</div><div class="u">zero infrastructure</div><ul><li>synthetic telemetry &amp; traces</li><li>rule-based reasoning</li><li>isolated sandbox validation</li></ul><a href="/ui">[ try in workbench ]</a></div>
+  <div class="card pro"><span class="tag">RECOMMENDED</span><div class="n">live stack</div><div class="pz">BYOK</div><div class="u">gemini · otel · k8s</div><ul><li>live Prom, Loki, Jaeger &amp; K8s</li><li>GitHub diff &amp; rollout correlation</li><li>ML test selection + Playwright</li><li>human-gated audit trail</li></ul><a href="/ui">[ open workbench ]</a></div>
+  <div class="card"><div class="n">api + docker</div><div class="pz">:8000</div><div class="u">docker compose up</div><ul><li>POST /investigate</li><li>POST /reports/{id}/validate</li><li>POST /reports/{id}/remediation/*</li><li>OpenAPI docs at /docs</li></ul><a href="/docs" target="_blank" rel="noopener">[ open api docs ]</a></div>
  </div>
 </section>
 
 <section class="cta" id="cta">
-  <h2 data-t="Your next root cause is one command away.">Your next root cause is one command away.</h2>
-  <p>Runs offline in mock mode out of the box, or connect Prometheus, Loki, Kubernetes and your LLM key in .env.</p>
+  <h2 data-t="Evidence-grounded triage, validated before recovery.">Evidence-grounded triage, validated before recovery.</h2>
+  <p>AEGIS runs offline in mock mode out of the box, or connects to Prometheus, Loki, Jaeger, Kubernetes, GitHub, and Gemini.</p>
   <div class="btns" style="justify-content:center">
-    <button type="button" class="cmd" data-copy="sherlog --serve">$ sherlog --serve <i>COPY</i></button>
-    <a class="out" href="/ui">[ open web console ]</a>
+    <button type="button" class="cmd" data-copy="aegis --serve">$ aegis --serve <i>COPY</i></button>
+    <a class="out" href="/ui">[ open aegis workbench ]</a>
   </div>
 </section>
 
 <footer>
   <div class="w">
-    <pre> ____  _   _ _____ ____  _     ___   ____
-/ ___|| | | | ____|  _ \| |   / _ \ / ___|
-\___ \| |_| |  _| | |_) | |  | | | | |  _
- ___) |  _  | |___|  _ &lt;| |__| |_| | |_| |
-|____/|_| |_|_____|_| \_\_____\___/ \____|</pre>
-    <span>Sherlog — automated incident investigation · human approval required</span>
+    <pre>    _    _____ ____ ___ ____
+   / \  | ____/ ___|_ _/ ___|
+  / _ \ |  _|| |  _ | |\___ \
+ / ___ \| |__| |_| || | ___) |
+/_/   \_\_____\____|___|____/</pre>
+    <span>AEGIS (Veronica Protocol · CODERED '26) — evidence-grounded root-cause intelligence</span>
   </div>
 </footer>
 
@@ -234,12 +229,12 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 /* themes (synced across / and /ui) */
 const syncThemeButtons=t=>$$('#th button').forEach(x=>x.classList.toggle('on',x.dataset.t===t));
-const initialTheme=localStorage.getItem('sherlog-theme')||'phosphor';
+const initialTheme=localStorage.getItem('aegis-theme')||localStorage.getItem('sherlog-theme')||'phosphor';
 syncThemeButtons(initialTheme);
 $$('#th button').forEach(b=>b.onclick=()=>{
  const t=b.dataset.t;
  syncThemeButtons(t);
- try{localStorage.setItem('sherlog-theme',t)}catch(_){}
+ try{localStorage.setItem('aegis-theme',t);localStorage.setItem('sherlog-theme',t)}catch(_){}
  t==='phosphor'?document.documentElement.removeAttribute('data-t'):document.documentElement.dataset.t=t;
  drawShip();
 });
