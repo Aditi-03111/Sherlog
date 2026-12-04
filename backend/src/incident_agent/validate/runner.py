@@ -160,9 +160,11 @@ class IsolatedTestRunner:
             import resource
 
             cpu_cap = max(5, int(self.timeout_seconds) + 5)
-            mem_cap = 1024 * 1024 * 1024  # 1 GiB virtual memory ceiling
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_cap, cpu_cap))
-            resource.setrlimit(resource.RLIMIT_AS, (mem_cap, mem_cap))
+            # macOS rejects finite RLIMIT_AS values. Keep the CPU and subprocess time limits.
+            if sys.platform != "darwin":
+                mem_cap = 1024 * 1024 * 1024
+                resource.setrlimit(resource.RLIMIT_AS, (mem_cap, mem_cap))
 
         return _apply
 
