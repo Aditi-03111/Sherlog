@@ -152,7 +152,7 @@ class IsolatedTestRunner:
             return False, f"Test file does not exist: '{file_part}'."
         return True, ""
 
-    def _preexec_limits(self):
+    def _preexec_limits(self, *, limit_address_space: bool = True):
         if os.name != "posix":
             return None
 
@@ -161,8 +161,8 @@ class IsolatedTestRunner:
 
             cpu_cap = max(5, int(self.timeout_seconds) + 5)
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_cap, cpu_cap))
-            # macOS rejects finite RLIMIT_AS values. Keep the CPU and subprocess time limits.
-            if sys.platform != "darwin":
+            # macOS rejects finite RLIMIT_AS values.
+            if limit_address_space and sys.platform != "darwin":
                 mem_cap = 1024 * 1024 * 1024
                 resource.setrlimit(resource.RLIMIT_AS, (mem_cap, mem_cap))
 
@@ -287,7 +287,8 @@ class IsolatedTestRunner:
                 text=True,
                 timeout=self.timeout_seconds,
                 shell=False,
-                preexec_fn=self._preexec_limits(),
+                # Chromium and its driver reserve large virtual address ranges.
+                preexec_fn=self._preexec_limits(limit_address_space=False),
                 check=False,
             )
         except subprocess.TimeoutExpired:
