@@ -43,6 +43,11 @@ jobs:
           # Covers the app and full test suite (mock + live-harness tests).
           pip install -r backend/requirements-dev.txt
           pip install -e . --no-deps
+          python -m playwright install chromium
+
+      - name: Install Chromium system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: python -m playwright install-deps chromium
 
       - name: Run tests
         run: pytest -q --junitxml=junit.xml
