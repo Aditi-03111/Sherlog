@@ -32,7 +32,7 @@ def _post_json(url: str, payload: dict | None = None) -> tuple[int, dict]:
 
 
 def main() -> int:
-    print("1. Checking Sherlog /health (LIVE mode)...")
+    print("1. Checking AEGIS /health (LIVE mode)...")
     status, health = _get_json("http://127.0.0.1:8000/health")
     print("   health:", json.dumps(health))
     assert status == 200

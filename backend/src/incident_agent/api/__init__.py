@@ -15,6 +15,7 @@ from ..models import (
     EvalRunRequest,
     EvalRunResponse,
     EvalScenarioInfo,
+    GitChangeSummary,
     Incident,
     InvestigateRequest,
     RemediationDecisionRequest,
@@ -27,6 +28,7 @@ from ..models import (
     TestSelectionResult,
     ValidateReportRequest,
     ValidationReport,
+    ValidationRetrainResponse,
 )
 from ..remediate import (
     RemediationGateError,
@@ -41,8 +43,10 @@ from ..security import emit_audit_event, require_api_auth
 from ..store import get_store
 from ..validate import (
     TestSelectionService,
+    analyze_git_changes,
     build_synthetic_training_history,
     load_persisted_test_history,
+    retrain_selection_model,
     run_fix_validation,
 )
 
@@ -284,8 +288,43 @@ def select_regression_tests(
     )
     synthetic = build_synthetic_training_history() if use_benchmark_history else []
     history = [*persisted, *synthetic]
-    service = TestSelectionService(historical_records=history)
+    service = TestSelectionService(
+        historical_records=history,
+        model_path=settings.test_model_path,
+    )
     return service.select_tests(req, include_baseline_eval=include_baseline_eval)
+
+
+@router.get(
+    "/validate/git-diff",
+    response_model=GitChangeSummary,
+    tags=["validate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def inspect_validate_git_diff(
+    base_ref: str = Query("HEAD~1"),
+) -> GitChangeSummary:
+    """Inspect modified files and commit history used to seed Aegis Validate."""
+    return analyze_git_changes(base_ref=base_ref)
+
+
+@router.post(
+    "/validate/retrain",
+    response_model=ValidationRetrainResponse,
+    tags=["validate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def retrain_validate_model(
+    use_benchmark_history: bool = Query(False),
+) -> ValidationRetrainResponse:
+    """Retrain the ML test selector from accumulated test execution history & export Joblib model."""
+    settings = get_settings()
+    return retrain_selection_model(
+        history_path=settings.test_history_path,
+        junit_dir=settings.junit_reports_dir,
+        model_path=settings.test_model_path,
+        use_benchmark_history=use_benchmark_history,
+    )
 
 
 @router.post(

@@ -693,6 +693,33 @@
       unverifiedWrap.hidden = true;
     }
 
+    // Claim-level evidence verification
+    const claimWrap = $("#claim-mappings-wrap");
+    const claims = rc.claim_mappings || [];
+    if (claimWrap && claims.length) {
+      claimWrap.hidden = false;
+      $("#rca-claim-mappings").replaceChildren(
+        ...claims.map((cm) => {
+          const badge = el("span", {
+            className: cm.supported ? "badge badge-ok" : "badge badge-critical",
+            textContent: cm.supported ? "SUPPORTED" : "UNSUPPORTED",
+          });
+          const supportTxt = cm.verified_support_ids?.length
+            ? `support: ${cm.verified_support_ids.join(", ")}`
+            : "support: none";
+          const mismatchTxt = cm.weak_or_mismatch_ids?.length
+            ? ` · weak/mismatch: ${cm.weak_or_mismatch_ids.join(", ")}`
+            : "";
+          return el("li", {}, [
+            badge,
+            ` [${cm.claim_type}] ${cm.claim_text} (${supportTxt}${mismatchTxt})`,
+          ]);
+        })
+      );
+    } else if (claimWrap) {
+      claimWrap.hidden = true;
+    }
+
     // Alternative hypotheses
     const altWrap = $("#alternative-hypotheses-wrap");
     const alts = rc.alternative_hypotheses || [];
@@ -864,7 +891,16 @@
       return;
     }
     panel.hidden = false;
-    $("#change-attribution-onset").textContent = `Onset: ${formatTimestamp(ca.incident_onset_at)}`;
+    const topoParts = [];
+    if (ca.upstream_services && ca.upstream_services.length) {
+      topoParts.push(`Upstream callers: ${ca.upstream_services.join(", ")}`);
+    }
+    if (ca.downstream_services && ca.downstream_services.length) {
+      topoParts.push(`Downstream deps: ${ca.downstream_services.join(", ")}`);
+    }
+    $("#change-attribution-onset").textContent =
+      `Onset: ${formatTimestamp(ca.incident_onset_at)}` +
+      (topoParts.length ? ` · ${topoParts.join(" | ")}` : "");
     $("#change-attribution-summary").textContent = ca.summary || "";
 
     const tbody = $("#change-attribution-tbody");
@@ -907,7 +943,10 @@
         return el("tr", { className: isCulprit ? "is-anomalous" : "" }, [
           el("th", { scope: "row", className: "mono", textContent: chg.change_id }),
           el("td", {}, el("span", { className: `badge ${badgeCls}`, textContent: chg.classification })),
-          el("td", { className: "mono", textContent: `${chg.service_relation} (${chg.temporal_relation})` }),
+          el("td", {
+            className: "mono",
+            textContent: `${chg.service_relation} / ${chg.dependency_direction || "unrelated"} (${chg.temporal_relation})`,
+          }),
           el("td", {}, el("pre", { className: "evidence-detail-text mono", textContent: tsText })),
           el("td", {}, detailParts),
         ]);
@@ -1005,11 +1044,30 @@
       )
     );
 
+    const linkedEl = $("#validate-linked-evidence");
+    if (linkedEl) {
+      const evRefs = val.linked_evidence_refs || [];
+      linkedEl.textContent =
+        `Evidence: ${evRefs.length ? evRefs.join(", ") : "none"}` +
+        (val.linked_change_id ? ` · Change: ${val.linked_change_id}` : "");
+    }
+
     const sel = val.selection || {};
     $("#validate-selection-meta").textContent =
       `Mode: ${sel.selection_mode || "deterministic_fallback"} (${sel.model_name || ""})` +
       (sel.fallback_reason ? ` · Fallback: ${sel.fallback_reason}` : "") +
       ` · Est. duration: ${sel.estimated_total_duration_ms || 0} ms`;
+
+    const baEl = $("#validate-before-after");
+    if (baEl) {
+      if (val.before_after_comparison) {
+        baEl.hidden = false;
+        baEl.textContent = `Before/After Fix: ${val.before_after_comparison.summary}`;
+      } else {
+        baEl.hidden = true;
+        baEl.textContent = "";
+      }
+    }
 
     $("#validate-selected-tbody").replaceChildren(
       ...(sel.selected_tests || []).map((t) =>
@@ -1561,9 +1619,34 @@
 
   function initValidateSection() {
     const btn = $("#run-validate-btn");
+    const retrainBtn = $("#retrain-ml-btn");
     const progress = $("#validate-progress");
     const label = $("#run-validate-label");
     if (!btn) return;
+
+    retrainBtn?.addEventListener("click", async () => {
+      retrainBtn.disabled = true;
+      progress.hidden = false;
+      progress.className = "form-feedback";
+      progress.textContent = "Retraining Scikit-learn test selection model from feedback history…";
+      try {
+        const useHist = Boolean($("#validate-use-history")?.checked);
+        const res = await apiFetch(
+          `/validate/retrain?use_benchmark_history=${useHist ? "true" : "false"}`,
+          { method: "POST" }
+        );
+        progress.className = "form-feedback success";
+        progress.textContent =
+          `Model retrain complete (${res.model_name}): ml_active=${res.ml_active}, ` +
+          `samples=${res.sample_count}` +
+          (res.model_path ? `, saved=${res.model_path}` : "");
+      } catch (err) {
+        progress.className = "form-feedback error";
+        progress.textContent = `Retrain failed: ${err.message}`;
+      } finally {
+        retrainBtn.disabled = false;
+      }
+    });
 
     btn.addEventListener("click", async () => {
       const report = state.currentReport;

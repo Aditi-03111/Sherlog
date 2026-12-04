@@ -188,3 +188,69 @@ def test_validation_reports_fail_and_incomplete_statuses_honestly(sample_inciden
     inc_res = run_fix_validation(report, runner=_IncompleteRunner())
     assert inc_res.status == "incomplete"
     assert inc_res.incomplete_count == 1
+
+
+def test_before_after_fix_comparison_evidence_links_and_validate_cli(sample_incident, tmp_path):
+    from incident_agent.models import TestCaseResult, ValidateReportRequest
+    from incident_agent.validate.cli import main as validate_cli_main
+
+    settings = Settings(mock_mode=True, llm_provider="mock")
+    report = run_investigation(sample_incident, settings, use_langgraph=False)
+
+    # First validation run simulates pre-fix failing test
+    class _PreFixRunner(IsolatedTestRunner):
+        def execute_selected(self, selected_tests):
+            return (
+                [
+                    TestCaseResult(
+                        test_id=selected_tests[0].test_id,
+                        runner="pytest",
+                        status="failed",
+                        duration_ms=420.0,
+                        failure_detail="Connection pool exhausted before fix",
+                    )
+                ],
+                {"sandbox_mode": "isolated_temp_subprocess"},
+            )
+
+    before_val = run_fix_validation(report, runner=_PreFixRunner())
+    report.validation_report = before_val
+    assert before_val.linked_evidence_refs == report.root_cause.evidence_refs
+    assert before_val.linked_hypothesis == report.root_cause.summary
+
+    # Second validation run simulates post-fix passing test -> automatic Before/After diff
+    class _PostFixRunner(IsolatedTestRunner):
+        def execute_selected(self, selected_tests):
+            return (
+                [
+                    TestCaseResult(
+                        test_id=selected_tests[0].test_id,
+                        runner="pytest",
+                        status="passed",
+                        duration_ms=260.0,
+                    )
+                ],
+                {"sandbox_mode": "isolated_temp_subprocess"},
+            )
+
+    after_val = run_fix_validation(
+        report,
+        req=ValidateReportRequest(git_base_ref="HEAD~1"),
+        runner=_PostFixRunner(),
+    )
+    assert after_val.git_change_summary is not None
+    assert after_val.before_after_comparison is not None
+    cmp = after_val.before_after_comparison
+    assert cmp.before_failed == 1 and cmp.after_passed == 1 and cmp.after_failed == 0
+    assert after_val.test_results[0].test_id in cmp.newly_passing
+    assert cmp.duration_delta_ms == -160.0
+
+    # CI CLI git-select & retrain flow
+    model_out = tmp_path / "ci_selector.joblib"
+    rc1 = validate_cli_main(["git-select", "--base-ref", "HEAD~1", "--max-tests", "2", "--json"])
+    assert rc1 == 0
+    rc2 = validate_cli_main(
+        ["retrain", "--use-benchmark-history", "--model-out", str(model_out), "--json"]
+    )
+    assert rc2 == 0
+    assert model_out.is_file()

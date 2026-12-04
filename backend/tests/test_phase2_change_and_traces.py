@@ -501,3 +501,131 @@ def test_configured_service_dependencies_json_and_topology_file(tmp_path):
     attribution = correlate_changes(incident, ev, extra_edges=edges)
     assert attribution.suspected_change_id == "dep_ledger_1"
     assert attribution.changes[0].service_relation == "dependency"
+
+
+def test_kubernetes_service_metadata_infers_dependency_edges():
+    from types import SimpleNamespace
+
+    from incident_agent.collectors.kubernetes import _infer_edges_from_container_spec
+
+    containers = [
+        SimpleNamespace(
+            env=[
+                SimpleNamespace(name="PAYMENT_SERVICE_URL", value="http://payments:8080/api"),
+                SimpleNamespace(name="DATABASE_URL", value="postgresql://postgres:5432/app"),
+            ]
+        )
+    ]
+    edges = _infer_edges_from_container_spec(
+        "checkout",
+        containers,
+        {"aegis.io/depends-on": "fraud-engine"},
+        {"payments", "postgres", "fraud-engine"},
+    )
+    assert ("checkout", "fraud-engine") in edges
+    assert ("checkout", "payments") in edges
+    assert ("checkout", "postgres") in edges
+
+    onset = datetime(2026, 12, 3, 10, 0, 0, tzinfo=timezone.utc)
+    k8s_ev = Evidence(
+        id="ev_k8s",
+        source="kubernetes",
+        kind=EvidenceKind.K8S_EVENT,
+        service="checkout",
+        summary="Pods Running",
+        raw={"dependency_edges": [list(e) for e in edges]},
+    )
+    dep_ev = Evidence(
+        id="ev_dep",
+        source="github",
+        kind=EvidenceKind.DEPLOYMENT,
+        service="fraud-engine",
+        summary="Deploy fraud-engine timeout config",
+        anomalous=True,
+        raw={
+            "commit_sha": "frd1",
+            "deployment_id": "dep_fraud_1",
+            "affected_services": ["fraud-engine"],
+            "deployed_at": (onset - timedelta(minutes=5)).isoformat(),
+        },
+    )
+    inc = Incident(title="Checkout slow", service="checkout", created_at=onset)
+    attr = correlate_changes(inc, [k8s_ev, dep_ev])
+    assert attr.suspected_change_id == "dep_fraud_1"
+    assert ("checkout", "fraud-engine") in attr.dependency_edges
+
+
+def test_upstream_downstream_and_indirect_multi_hop_dependencies():
+    graph = ServiceDependencyGraph(
+        edges=[
+            ("edge-web", "orders-gw"),
+            ("orders-gw", "order-core"),
+            ("order-core", "pricing-svc"),
+            ("pricing-svc", "vault-db"),
+        ]
+    )
+    assert graph.dependency_distance("edge-web", "vault-db") == 4
+    assert "edge-web" in graph.upstream_services("order-core")
+    assert "vault-db" in graph.downstream_services("order-core")
+
+    onset = datetime(2026, 12, 3, 12, 0, 0, tzinfo=timezone.utc)
+    inc = Incident(title="Order core DB timeout", service="order-core", created_at=onset)
+    ev = [
+        # 1) 2-hop indirect downstream dependency (order-core -> pricing-svc -> vault-db)
+        Evidence(
+            id="ev_leaf",
+            source="github",
+            kind=EvidenceKind.DEPLOYMENT,
+            service="vault-db",
+            summary="Vault DB connection parameter update",
+            anomalous=True,
+            raw={
+                "commit_sha": "vdb1",
+                "deployment_id": "dep_vault_indirect",
+                "affected_services": ["vault-db"],
+                "deployed_at": (onset - timedelta(minutes=7)).isoformat(),
+            },
+        ),
+        # 2) Upstream caller very close in time (-1m) must NOT infer causality from proximity alone
+        Evidence(
+            id="ev_up",
+            source="github",
+            kind=EvidenceKind.DEPLOYMENT,
+            service="edge-web",
+            summary="Edge-web UI copy update",
+            anomalous=True,
+            raw={
+                "commit_sha": "ew2",
+                "deployment_id": "dep_edge_upstream",
+                "affected_services": ["edge-web"],
+                "deployed_at": (onset - timedelta(minutes=1)).isoformat(),
+            },
+        ),
+        # 3) Completely unrelated service deployed 2m before onset
+        Evidence(
+            id="ev_unrel",
+            source="github",
+            kind=EvidenceKind.DEPLOYMENT,
+            service="analytics-cron",
+            summary="Analytics batch job tweak",
+            anomalous=True,
+            raw={
+                "commit_sha": "ac3",
+                "deployment_id": "dep_analytics_unrelated",
+                "affected_services": ["analytics-cron"],
+                "deployed_at": (onset - timedelta(minutes=2)).isoformat(),
+            },
+        ),
+    ]
+    report = correlate_changes(inc, ev, extra_edges=graph.edges)
+    assert report.suspected_change_id == "dep_vault_indirect"
+    assert "dep_edge_upstream" in report.innocent_deployments
+    assert "dep_analytics_unrelated" in report.innocent_deployments
+    assert "edge-web" in report.upstream_services
+    assert "vault-db" in report.downstream_services
+
+    by_id = {c.change_id: c for c in report.changes}
+    assert by_id["dep_vault_indirect"].dependency_direction == "downstream"
+    assert "2-hop indirect downstream dependency" in by_id["dep_vault_indirect"].explanation
+    assert by_id["dep_edge_upstream"].dependency_direction == "upstream"
+    assert by_id["dep_analytics_unrelated"].dependency_direction == "unrelated"

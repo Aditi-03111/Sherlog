@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
+
+import joblib
 
 from ..models import (
     CandidateTest,
     SelectedTest,
     SelectionBaselineComparison,
+    Severity,
     TestHistoryRecord,
     TestSelectionRequest,
     TestSelectionResult,
+    ValidationRetrainResponse,
 )
-from .catalog import default_test_catalog
+from .catalog import (
+    default_test_catalog,
+    load_persisted_test_history,
+)
 from .features import (
     FEATURE_NAMES,
     HistoryIndex,
@@ -36,12 +44,14 @@ class DeterministicTestSelector:
     ) -> tuple[float, dict[str, float], list[str]]:
         _, feat, reasons = extract_feature_vector(candidate, request, history)
         contributions = {
-            "file_overlap_score": round(0.45 * feat["file_overlap_score"], 4),
-            "service_match": round(0.30 * feat["service_match"], 4),
-            "co_failure_rate": round(0.15 * feat["co_failure_rate"], 4),
+            "file_overlap_score": round(0.42 * feat["file_overlap_score"], 4),
+            "service_match": round(0.28 * feat["service_match"], 4),
+            "dependency_match": round(0.16 * feat["dependency_match"], 4),
+            "co_failure_rate": round(0.14 * feat["co_failure_rate"], 4),
             "recent_failure_flag": round(0.06 * feat["recent_failure_flag"], 4),
             "historical_fail_rate": round(0.04 * feat["historical_fail_rate"], 4),
             "component_token_jaccard": round(0.12 * feat["component_token_jaccard"], 4),
+            "incident_risk_score": round(0.08 * feat["incident_risk_score"], 4),
             "ui_relevance": round(0.35 * feat["ui_relevance"], 4),
         }
         raw_score = sum(contributions.values())
@@ -168,16 +178,61 @@ class TestSelectionService:
         test_catalog: list[CandidateTest] | None = None,
         historical_records: list[TestHistoryRecord] | None = None,
         min_training_samples: int = 12,
+        model_path: str | Path | None = None,
     ) -> None:
         self.catalog = list(test_catalog or default_test_catalog())
         self.catalog_by_id = {c.test_id: c for c in self.catalog}
         self.historical_records = list(historical_records or [])
         self.min_training_samples = max(4, int(min_training_samples))
+        self.model_path = Path(model_path) if model_path else None
         self.deterministic = DeterministicTestSelector()
         self._pipeline = None
         self._feature_coefs: list[float] = []
         self.training_error: Optional[str] = None
         self._fit_if_possible()
+        if self._pipeline is None and self.model_path and self.model_path.is_file():
+            self.load_model(self.model_path)
+
+    def save_model(self, model_path: str | Path) -> Path:
+        """Persist trained Scikit-learn pipeline and metadata with Joblib."""
+        if self._pipeline is None:
+            raise RuntimeError("Cannot save ML model before a valid pipeline is trained.")
+        dest = Path(model_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "pipeline": self._pipeline,
+            "feature_names": list(FEATURE_NAMES),
+            "sample_count": len(self.historical_records),
+            "saved_at": datetime.now(timezone.utc).isoformat(),
+            "model_name": "sklearn-logistic-regression-v1",
+        }
+        joblib.dump(payload, dest)
+        self.model_path = dest
+        return dest
+
+    def load_model(self, model_path: str | Path) -> bool:
+        """Load a persisted Joblib ML pipeline if its feature schema matches cleanly."""
+        src = Path(model_path)
+        if not src.is_file():
+            return False
+        try:
+            payload = joblib.load(src)
+        except Exception as exc:  # noqa: BLE001
+            self.training_error = f"Failed to load persisted model '{src}': {exc}"
+            return False
+        if not isinstance(payload, dict) or tuple(payload.get("feature_names") or ()) != FEATURE_NAMES:
+            self.training_error = (
+                f"Persisted model '{src}' feature schema mismatch; using deterministic selector."
+            )
+            return False
+        pipe = payload.get("pipeline")
+        if pipe is None or "clf" not in getattr(pipe, "named_steps", {}):
+            return False
+        self._pipeline = pipe
+        self._feature_coefs = [float(c) for c in pipe.named_steps["clf"].coef_[0]]
+        self.training_error = None
+        self.model_path = src
+        return True
 
     def _build_training_matrix(
         self, records: list[TestHistoryRecord]
@@ -450,8 +505,14 @@ def build_selection_request_from_report(
     code_change_metadata: dict | None = None,
     previous_failures: list[str] | None = None,
     budget_ms: float | None = None,
+    *,
+    dependent_services: list[str] | None = None,
+    root_cause_keywords: list[str] | None = None,
+    incident_severity: Severity | None = None,
+    incident_report_id: str | None = None,
+    linked_evidence_refs: list[str] | None = None,
 ) -> TestSelectionRequest:
-    """Helper converting investigation change attribution into a test selection request."""
+    """Helper converting investigation change attribution & RCA context into a test selection request."""
     components: list[str] = []
     for path in changed_files:
         parts = [p for p in path.replace("\\", "/").split("/") if p]
@@ -461,10 +522,52 @@ def build_selection_request_from_report(
         changed_files=changed_files,
         changed_components=list(dict.fromkeys(components)),
         affected_services=affected_services,
+        dependent_services=list(dependent_services or []),
+        root_cause_keywords=list(root_cause_keywords or []),
+        incident_severity=incident_severity,
+        incident_report_id=incident_report_id,
+        linked_evidence_refs=list(linked_evidence_refs or []),
         code_change_metadata=code_change_metadata or {},
         previous_failures=list(previous_failures or []),
         budget_ms=budget_ms,
         include_playwright=True,
+    )
+
+
+def retrain_selection_model(
+    *,
+    history_path: str | Path | None = None,
+    junit_dir: str | Path | None = None,
+    model_path: str | Path | None = None,
+    use_benchmark_history: bool = False,
+    min_training_samples: int = 12,
+) -> ValidationRetrainResponse:
+    """Retrain the Scikit-learn selection model from feedback history and optionally save via Joblib."""
+    records = load_persisted_test_history(history_path=history_path, junit_dir=junit_dir)
+    if use_benchmark_history and len(records) < min_training_samples:
+        records = [*records, *build_synthetic_training_history()]
+
+    svc = TestSelectionService(
+        historical_records=records,
+        min_training_samples=min_training_samples,
+    )
+    ml_active = svc._pipeline is not None
+    saved_path: Optional[str] = None
+    if ml_active and model_path:
+        saved_path = str(svc.save_model(model_path))
+
+    comparison = svc.evaluate_against_baseline(records) if len(records) >= 6 else None
+    return ValidationRetrainResponse(
+        model_path=saved_path,
+        sample_count=len(records),
+        ml_active=ml_active,
+        model_name=(
+            "sklearn-logistic-regression-v1"
+            if ml_active
+            else DeterministicTestSelector.model_name
+        ),
+        training_error=svc.training_error,
+        baseline_comparison=comparison,
     )
 
 

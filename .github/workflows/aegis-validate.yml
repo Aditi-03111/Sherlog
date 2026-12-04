@@ -1,0 +1,39 @@
+name: Aegis Validate ML Selection
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-select:
+    name: Git Diff -> ML Test Selection & Feedback Retraining
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements-dev.txt
+          pip install -e . --no-deps
+
+      - name: Select relevant tests from Git diff and run subset
+        run: |
+          python -m incident_agent.validate.cli git-select --base-ref HEAD~1 --max-tests 3 --execute --json
+
+      - name: Retrain & evaluate Joblib test selection model
+        run: |
+          python -m incident_agent.validate.cli retrain --use-benchmark-history --model-out data/aegis_test_selector.joblib --json

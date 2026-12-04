@@ -445,6 +445,11 @@
                 <div id="rca-unverified-refs" class="cited-refs-list"></div>
               </div>
 
+              <div id="claim-mappings-wrap" class="factors-wrap" hidden>
+                <h4>Claim-Level Evidence Verification</h4>
+                <ul id="rca-claim-mappings" class="factors-list"></ul>
+              </div>
+
               <div id="alternative-hypotheses-wrap" class="factors-wrap" hidden>
                 <h4>Alternative Explanations</h4>
                 <div id="rca-alternative-hypotheses"></div>
@@ -579,6 +584,9 @@
                     <input type="checkbox" id="validate-use-history" checked>
                     <span>Use ML history</span>
                   </label>
+                  <button type="button" id="retrain-ml-btn" class="btn btn-secondary btn-sm">
+                    Retrain ML
+                  </button>
                   <button type="button" id="run-validate-btn" class="btn btn-primary btn-sm">
                     <span class="btn-spinner" aria-hidden="true" hidden></span>
                     <span id="run-validate-label">Run Fix Validation</span>
@@ -597,12 +605,14 @@
 
                 <div class="rca-grid" style="margin-top:0.85rem">
                   <div class="rca-box">
-                    <h4>Affected Services</h4>
+                    <h4>Affected Services &amp; Linked Evidence</h4>
                     <div id="validate-services" class="chip-list"></div>
+                    <p id="validate-linked-evidence" class="rca-detail" style="margin-top:0.45rem"></p>
                   </div>
                   <div class="rca-box">
                     <h4>Selection Strategy &amp; Mode</h4>
                     <p id="validate-selection-meta" class="rca-detail"></p>
+                    <p id="validate-before-after" class="rca-detail" hidden></p>
                   </div>
                 </div>
 

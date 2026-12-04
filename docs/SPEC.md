@@ -10,9 +10,9 @@
 
 ## 1. Integrated Modules
 
-1. **Aegis Investigate:** Evidence-grounded telemetry collection across Prometheus, Alertmanager, Loki, OpenTelemetry/Jaeger, Kubernetes (pods, OOMKills, events, AppsV1 rollouts), GitHub (commits, changed files, diffs, config changes, PRs, deployments), and Jenkins; temporal correlation + service dependency attribution; structured Pydantic-validated Gemini reasoning with backend citation verification, alternative hypotheses, and uncertainty reporting.
-2. **Aegis Validate:** Scikit-learn test relevance prediction with explainable feature contributions and deterministic fallback; isolated sandbox execution (`pytest` + relevant `playwright`); end-to-end fix validation workflow connecting diagnosis to proposed fix, test selection, execution, and validation report (`pass` / `fail` / `incomplete`).
-3. **Aegis Remediate:** Structured remediation plans with before/after config diffs, dry-run previews, impact assessments, validation status gates, explicit approve/reject decisions with operator identity and timestamps, allowlisted isolated demo execution, and immutable audit logs.
+1. **Aegis Investigate:** Evidence-grounded telemetry collection across Prometheus, Alertmanager, Loki, OpenTelemetry/Jaeger, Kubernetes (pods, OOMKills, events, AppsV1 rollouts, Service/env dependency inference), GitHub (commits, changed files, diffs, config changes, PRs, deployments), and Jenkins; temporal correlation + upstream/downstream multi-hop service dependency attribution (`SERVICE_DEPENDENCIES_JSON` / `TOPOLOGY_FILE` / K8s / Jaeger traces); structured Pydantic-validated Gemini reasoning with ID-level AND claim-level evidence verification (`ClaimEvidenceMapping`), alternative hypotheses, and uncertainty reporting.
+2. **Aegis Validate:** Scikit-learn test relevance prediction with explainable feature contributions, deterministic fallback, persistent execution history (`TEST_HISTORY_PATH` / `JUNIT_REPORTS_DIR`), isolated sandbox execution (`pytest` + relevant `playwright`), and end-to-end fix validation (`pass` / `fail` / `incomplete`).
+3. **Aegis Remediate:** Structured remediation plans with before/after config diffs, dry-run previews, impact assessments, validation status gates, explicit approve/reject decisions with operator identity and timestamps, allowlisted isolated demo execution (optional persistent `REMEDIATION_STATE_PATH`), and immutable audit logs.
 
 ---
 

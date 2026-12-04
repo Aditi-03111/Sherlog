@@ -72,6 +72,28 @@ def report_to_markdown(report: Report) -> str:
             lines.append(f"- {factor}")
         lines.append("")
 
+    if rc.claim_mappings:
+        lines.append("### Claim-Level Evidence Verification")
+        lines.append("")
+        if rc.citation_audit is not None:
+            lines.append(
+                f"- **Claim support rate:** {round(rc.citation_audit.claim_support_rate * 100)}% "
+                f"(unsupported claims: {rc.citation_audit.unsupported_claims_count}, "
+                f"weak citations: {rc.citation_audit.weak_citations_count})"
+            )
+        for cm in rc.claim_mappings:
+            badge = "SUPPORTED" if cm.supported else "UNSUPPORTED / WEAK"
+            sup = ", ".join(f"`{i}`" for i in cm.verified_support_ids) or "none"
+            weak = (
+                f" | mismatched: {', '.join(f'`{i}`' for i in cm.weak_or_mismatch_ids)}"
+                if cm.weak_or_mismatch_ids
+                else ""
+            )
+            lines.append(
+                f"- **[{badge}]** ({cm.claim_type}) {cm.claim_text} — support: {sup}{weak}"
+            )
+        lines.append("")
+
     if rc.observed_facts:
         lines.append("### Verified Observed Facts")
         lines.append("")
@@ -133,16 +155,21 @@ def report_to_markdown(report: Report) -> str:
         lines.append("## Change-Aware Attribution")
         lines.append("")
         lines.append(f"- **Incident onset:** {ca.incident_onset_at.isoformat()}")
+        if ca.upstream_services or ca.downstream_services:
+            lines.append(
+                f"- **Topology:** upstream={', '.join(ca.upstream_services) or 'none'} | "
+                f"downstream={', '.join(ca.downstream_services) or 'none'}"
+            )
         lines.append(f"- **Summary:** {ca.summary}")
         lines.append("")
-        lines.append("| Change | Source | Classification | Relation | Deployed At | Services |")
+        lines.append("| Change | Source | Classification | Relation (Direction) | Deployed At | Services |")
         lines.append("| --- | --- | --- | --- | --- | --- |")
         for chg in ca.changes:
             dep_str = chg.deployed_at.isoformat() if chg.deployed_at else "NOT DEPLOYED"
             svcs = ", ".join(chg.affected_services) or "—"
             lines.append(
                 f"| `{chg.change_id}` | {chg.source} | {chg.classification} | "
-                f"{chg.service_relation} | {dep_str} | {svcs} |"
+                f"{chg.service_relation} ({chg.dependency_direction}) | {dep_str} | {svcs} |"
             )
         lines.append("")
 
@@ -166,10 +193,18 @@ def report_to_markdown(report: Report) -> str:
         lines.append("")
         lines.append(f"- **Status:** {vr.status.upper()}")
         lines.append(f"- **Proposed Fix:** {vr.proposed_fix.title}")
+        if vr.linked_evidence_refs or vr.linked_change_id:
+            ev_links = ", ".join(f"`{r}`" for r in vr.linked_evidence_refs) or "none"
+            lines.append(
+                f"- **Linked Evidence / Change:** {ev_links}"
+                + (f" (`{vr.linked_change_id}`)" if vr.linked_change_id else "")
+            )
         lines.append(
             f"- **Results:** {vr.passed_count} passed, {vr.failed_count} failed, "
             f"{vr.skipped_count} skipped, {vr.incomplete_count} incomplete ({vr.total_duration_ms} ms)"
         )
+        if vr.before_after_comparison:
+            lines.append(f"- **Before/After Fix Comparison:** {vr.before_after_comparison.summary}")
         lines.append(f"- **Selection Mode:** {vr.selection.selection_mode}")
         lines.append(f"- **Caveat:** {vr.disclaimer}")
         lines.append("")

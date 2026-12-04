@@ -20,6 +20,7 @@ from ..models import (
     RemediationType,
     RootCause,
 )
+from .prompts import verify_claim_evidence_mappings
 
 
 def heuristic_root_cause(
@@ -108,7 +109,7 @@ def heuristic_root_cause(
             rationale=detail,
         )
         alt_list = alts or []
-        return RootCause(
+        rc = RootCause(
             summary=summary,
             confidence=confidence,
             contributing_factors=factors,
@@ -117,7 +118,7 @@ def heuristic_root_cause(
             observed_facts=observed_facts,
             hypotheses=[primary, *alt_list],
             alternative_hypotheses=alt_list,
-            uncertainty_notes=uncertainty_notes,
+            uncertainty_notes=list(uncertainty_notes),
             insufficient_evidence=insufficient,
             citation_audit=CitationAudit(
                 total_cited=len(refs),
@@ -131,6 +132,13 @@ def heuristic_root_cause(
             recommendation_detail=detail,
             risk=risk,
         )
+        mappings, enriched_audit, claim_warnings = verify_claim_evidence_mappings(rc, evidence)
+        rc.claim_mappings = mappings
+        rc.citation_audit = enriched_audit
+        for w in claim_warnings:
+            if w not in rc.uncertainty_notes:
+                rc.uncertainty_notes.append(w)
+        return rc
 
     # ---- Decision tree (ordered by specificity) ----
     if has_recent_deploy and (db_signal or latency_signal):

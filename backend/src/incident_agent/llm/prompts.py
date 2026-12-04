@@ -15,9 +15,11 @@ from pydantic import BaseModel, Field, ValidationError
 from ..models import (
     ChangeAttributionReport,
     CitationAudit,
+    ClaimEvidenceMapping,
     CollectorOutcome,
     CollectorStatus,
     Evidence,
+    EvidenceKind,
     Hypothesis,
     Incident,
     ObservedFact,
@@ -109,6 +111,209 @@ SYSTEM_PROMPT = (
 )
 
 _INLINE_EV_RE = re.compile(r"\b(ev_[A-Za-z0-9_]+)\b")
+_WORD_RE = re.compile(r"[a-z0-9_-]{3,}")
+_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "into", "when", "after",
+        "before", "near", "most", "recent", "likely", "caused", "appears", "service",
+        "production", "incident", "evidence", "based", "could", "should", "due", "have",
+        "been", "are", "was", "were", "not", "all", "one", "outage", "issue",
+    }
+)
+_DOMAIN_TERMS: dict[str, frozenset[str]] = {
+    "oom_memory": frozenset(
+        {"oom", "oomkill", "oomkilled", "137", "memory", "crashloop", "crashloopbackoff", "heap", "ram", "leak", "killed", "limit"}
+    ),
+    "db_pool": frozenset(
+        {"db", "database", "pool", "psycopg2", "sqlalchemy", "connection", "query", "sql", "timeout", "saturated", "exhausted", "queuepool", "pool_size"}
+    ),
+    "latency_errors": frozenset(
+        {"latency", "p99", "slow", "5xx", "503", "500", "error", "errors", "timeout", "degraded", "span", "trace", "spike", "probe", "surge"}
+    ),
+    "deploy_change": frozenset(
+        {"deploy", "deployment", "deployed", "commit", "config", "configuration", "rollback", "regression", "release", "rollout", "pipeline", "jenkins", "build", "ci", "image", "diff", "change"}
+    ),
+    "restart_pod": frozenset(
+        {"crashloop", "crashloopbackoff", "restart", "restarts", "pod", "pods", "container", "readiness", "kube", "kubernetes", "unhealthy"}
+    ),
+}
+_FAULT_CLAIM_MARKERS = frozenset(
+    {"oom", "oomkilled", "137", "exhausted", "saturated", "timeout", "latency", "5xx", "503", "error", "fail", "failing", "failed", "degraded", "regression", "rollback", "leak", "crashloop"}
+)
+_EXCLUDED_CHANGE_MARKERS = (
+    "[innocent_unrelated_service]",
+    "[post_onset_deployment]",
+    "[unconfirmed_commit]",
+)
+
+
+def _extract_tokens(text: str) -> set[str]:
+    cleaned = _INLINE_EV_RE.sub(" ", text.lower())
+    raw_tokens = _WORD_RE.findall(cleaned)
+    tokens: set[str] = set()
+    for tok in raw_tokens:
+        if tok not in _STOPWORDS:
+            tokens.add(tok)
+        for sub in re.split(r"[-_]", tok):
+            if len(sub) >= 3 and sub not in _STOPWORDS:
+                tokens.add(sub)
+    return tokens
+
+
+def _active_domains(tokens: set[str], full_text_low: str) -> set[str]:
+    matched: set[str] = set()
+    for domain, vocab in _DOMAIN_TERMS.items():
+        if tokens & vocab or any(term in full_text_low for term in vocab if len(term) >= 4):
+            matched.add(domain)
+    return matched
+
+
+def _evidence_supports_claim(claim_text: str, ev: Evidence) -> tuple[bool, str]:
+    """Verify whether an existing Evidence item semantically and factually supports ``claim_text``."""
+    claim_low = claim_text.lower()
+    ev_detail_low = (ev.detail or "").lower()
+    ev_blob = " ".join(
+        [
+            ev.summary,
+            ev.detail or "",
+            ev.service or "",
+            ev.source,
+            ev.kind.value,
+            json.dumps(ev.raw or {}, sort_keys=True, default=str),
+        ]
+    ).lower()
+
+    claim_tokens = _extract_tokens(claim_text)
+    ev_tokens = _extract_tokens(ev_blob)
+    claim_domains = _active_domains(claim_tokens, claim_low)
+    ev_domains = _active_domains(ev_tokens, ev_blob)
+
+    is_exclusion_note = any(
+        w in claim_low for w in ("innocent", "excluded", "unrelated", "not deployed", "after onset", "nominal", "no anomalies")
+    )
+    if ev.kind == EvidenceKind.DEPLOYMENT and any(m in ev_detail_low for m in _EXCLUDED_CHANGE_MARKERS):
+        if not is_exclusion_note:
+            return False, f"{ev.id} was excluded by temporal/dependency audit and cannot support blame."
+
+    is_fault_claim = bool(claim_tokens & _FAULT_CLAIM_MARKERS) or "scale" in claim_low
+    if not ev.anomalous and is_fault_claim and not is_exclusion_note:
+        return False, f"{ev.id} is non-anomalous telemetry and does not support a fault claim."
+
+    if "service" in claim_low or ev.kind == EvidenceKind.DEPLOYMENT:
+        pass
+
+    domain_overlap = claim_domains & ev_domains
+    token_overlap = (claim_tokens & ev_tokens) - {"metric", "event", "status", "check", "report"}
+    if domain_overlap:
+        return True, f"{ev.id} aligns on {', '.join(sorted(domain_overlap))}."
+    if ev.anomalous and ev.kind == EvidenceKind.DEPLOYMENT and (
+        "latency_errors" in claim_domains or "db_pool" in claim_domains or "deploy_change" in claim_domains
+    ):
+        return True, f"{ev.id} is a correlated suspect deployment matching the degraded window."
+    if ev.anomalous and ("deploy_change" in claim_domains) and ev_domains & {"db_pool", "latency_errors", "oom_memory"}:
+        return True, f"{ev.id} provides anomalous telemetry corroborating regression impact."
+    if len(token_overlap) >= 2 and (ev.anomalous or is_exclusion_note):
+        return True, f"{ev.id} shares direct terms ({', '.join(sorted(token_overlap)[:3])})."
+
+    return (
+        False,
+        f"{ev.id} ({ev.source}/{ev.kind.value}) lacks domain or content alignment with this claim.",
+    )
+
+
+def verify_claim_evidence_mappings(
+    root_cause: RootCause,
+    evidence: list[Evidence],
+) -> tuple[list[ClaimEvidenceMapping], CitationAudit, list[str]]:
+    """Verify claim-level evidence support (ID existence AND factual alignment)."""
+    ev_by_id = {e.id: e for e in evidence}
+    valid_ids = set(ev_by_id.keys())
+    claims_to_audit: list[
+        tuple[str, Literal["summary", "hypothesis", "alternative_hypothesis", "contributing_factor"], str, list[str]]
+    ] = [
+        ("claim_summary", "summary", root_cause.summary, list(root_cause.evidence_refs)),
+    ]
+    for hyp in root_cause.hypotheses:
+        ctype: Literal["hypothesis", "alternative_hypothesis"] = (
+            "hypothesis" if hyp.status == "primary" else "alternative_hypothesis"
+        )
+        claims_to_audit.append((hyp.id, ctype, hyp.statement, list(hyp.evidence_refs)))
+    for idx, factor in enumerate(root_cause.contributing_factors, start=1):
+        inline_refs = _INLINE_EV_RE.findall(factor)
+        if not inline_refs and factor.startswith("No clear anomaly"):
+            continue
+        claims_to_audit.append((f"factor_{idx}", "contributing_factor", factor, inline_refs))
+
+    mappings: list[ClaimEvidenceMapping] = []
+    weak_refs_all: list[str] = []
+    warnings: list[str] = []
+    unsupported_count = 0
+
+    for cid, ctype, ctext, cited in claims_to_audit:
+        dedup_cited = _dedup_clean_refs([*cited, *_INLINE_EV_RE.findall(ctext)])
+        support_ids: list[str] = []
+        weak_ids: list[str] = []
+        missing_ids: list[str] = []
+        reasons: list[str] = []
+        for ref in dedup_cited:
+            if ref not in valid_ids:
+                missing_ids.append(ref)
+                reasons.append(f"{ref} does not exist in collected evidence.")
+                continue
+            ok, why = _evidence_supports_claim(ctext, ev_by_id[ref])
+            if ok:
+                support_ids.append(ref)
+            else:
+                weak_ids.append(ref)
+                if ref not in weak_refs_all:
+                    weak_refs_all.append(ref)
+            reasons.append(why)
+
+        total = len(dedup_cited)
+        support_score = round(len(support_ids) / total, 4) if total else 0.0
+        is_supported = bool(support_ids) and not missing_ids and not (len(weak_ids) > len(support_ids))
+        if cid in ("claim_summary", "hyp_1") and (weak_ids or not support_ids) and evidence:
+            if weak_ids:
+                warnings.append(
+                    f"Claim-level audit flagged cited evidence {', '.join(weak_ids)} as weak/misaligned for '{ctext[:80]}'."
+                )
+        elif weak_ids:
+            warnings.append(
+                f"Claim '{cid}' cites weak or unrelated evidence {', '.join(weak_ids)}."
+            )
+        if not is_supported and (dedup_cited or cid == "claim_summary") and evidence:
+            unsupported_count += 1
+
+        mappings.append(
+            ClaimEvidenceMapping(
+                claim_id=cid,
+                claim_type=ctype,
+                claim_text=ctext,
+                cited_evidence_ids=dedup_cited,
+                verified_support_ids=support_ids,
+                weak_or_mismatch_ids=weak_ids,
+                unverified_ids=missing_ids,
+                supported=is_supported,
+                support_score=support_score,
+                verification_reason=" ".join(reasons[:2]) if reasons else "No evidence cited for claim.",
+            )
+        )
+
+    existing_audit = root_cause.citation_audit or CitationAudit()
+    supported_claims = sum(1 for m in mappings if m.supported)
+    claim_rate = round(supported_claims / len(mappings), 4) if mappings else 1.0
+    updated_audit = CitationAudit(
+        total_cited=existing_audit.total_cited,
+        valid_count=existing_audit.valid_count,
+        rejected_count=existing_audit.rejected_count,
+        rejected_refs=list(existing_audit.rejected_refs),
+        validity_rate=existing_audit.validity_rate,
+        has_hallucinations=existing_audit.has_hallucinations,
+        unsupported_claims_count=unsupported_count,
+        weak_citations_count=len(weak_refs_all),
+        claim_support_rate=claim_rate,
+    )
+    return mappings, updated_audit, warnings
 
 
 def build_user_prompt(
@@ -383,7 +588,7 @@ def parse_root_cause(
         if note and note not in dedup_notes:
             dedup_notes.append(note)
 
-    return RootCause(
+    rc = RootCause(
         summary=summary,
         confidence=confidence,
         contributing_factors=factors,
@@ -399,6 +604,18 @@ def parse_root_cause(
         recommendation_detail=str(parsed.recommendation_detail or "").strip(),
         risk=str(parsed.risk or "").strip(),
     )
+    if evidence is not None:
+        mappings, enriched_audit, claim_warnings = verify_claim_evidence_mappings(rc, evidence)
+        rc.claim_mappings = mappings
+        rc.citation_audit = enriched_audit
+        for w in claim_warnings:
+            if w not in rc.uncertainty_notes:
+                rc.uncertainty_notes.append(w)
+        # Flag insufficient evidence if primary root cause cites IDs that do NOT support the claim
+        summary_map = next((m for m in mappings if m.claim_id == "claim_summary"), None)
+        if summary_map is not None and not summary_map.supported and not summary_map.verified_support_ids and evidence:
+            rc.insufficient_evidence = True
+    return rc
 
 
 def _extract_json(text: str) -> dict[str, Any]:

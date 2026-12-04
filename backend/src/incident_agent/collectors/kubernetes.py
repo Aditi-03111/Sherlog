@@ -3,12 +3,70 @@
 from __future__ import annotations
 
 import os
+import re
+from urllib.parse import urlparse
 
 from ..models import Evidence, EvidenceKind, Incident, Severity
 from .base import Collector
 
 #: Path present inside a pod when running with an in-cluster service account.
 _INCLUSTER_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+_KNOWN_TARGET_SERVICES = (
+    "payment-service",
+    "payments",
+    "checkout-worker",
+    "checkout",
+    "orders",
+    "auth",
+    "postgres",
+    "redis",
+    "api",
+)
+
+
+def _infer_edges_from_container_spec(
+    caller: str,
+    containers: list,
+    annotations: dict,
+    k8s_service_names: set[str],
+) -> list[tuple[str, str]]:
+    edges: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    caller_norm = caller.strip().lower()
+    if not caller_norm:
+        return edges
+
+    def _add(target: str) -> None:
+        t = target.strip().lower()
+        if t and t != caller_norm and (caller_norm, t) not in seen:
+            seen.add((caller_norm, t))
+            edges.append((caller_norm, t))
+
+    dep_ann = (annotations or {}).get("aegis.io/depends-on") or (annotations or {}).get("depends-on")
+    if dep_ann:
+        for part in str(dep_ann).split(","):
+            _add(part)
+
+    candidates = set(_KNOWN_TARGET_SERVICES) | {s.lower() for s in k8s_service_names}
+    for container in containers or []:
+        for env_var in getattr(container, "env", None) or []:
+            ename = str(getattr(env_var, "name", "") or "").upper()
+            evalue = str(getattr(env_var, "value", "") or "").strip()
+            if not evalue:
+                continue
+            if not any(k in ename for k in ("URL", "URI", "HOST", "ADDR", "SERVICE", "DSN", "ENDPOINT")):
+                continue
+            parsed = urlparse(evalue if "://" in evalue else f"http://{evalue}")
+            host = (parsed.hostname or "").lower()
+            host_base = host.split(".")[0] if host else ""
+            if host_base in candidates:
+                _add(host_base)
+                continue
+            low_val = evalue.lower()
+            for svc in candidates:
+                if re.search(rf"(?<![a-z0-9-]){re.escape(svc)}(?![a-z0-9-])", low_val):
+                    _add(svc)
+    return edges
 
 
 class KubernetesCollector(Collector):
@@ -53,6 +111,45 @@ class KubernetesCollector(Collector):
         namespace = incident.namespace or self.settings.k8s_namespace
         pods_resp = v1.list_namespaced_pod(namespace=namespace)
         all_pods = list(getattr(pods_resp, "items", []) or [])
+
+        k8s_service_names: set[str] = set()
+        k8s_edges: list[list[str]] = []
+        seen_k8s_edges: set[tuple[str, str]] = set()
+        try:
+            svcs_resp = v1.list_namespaced_service(namespace=namespace)
+            for svc_obj in getattr(svcs_resp, "items", []) or []:
+                smeta = getattr(svc_obj, "metadata", None)
+                sname = str(getattr(smeta, "name", "") or "").strip()
+                if sname:
+                    k8s_service_names.add(sname)
+                sann = getattr(smeta, "annotations", None) or {}
+                dep_ann = sann.get("aegis.io/depends-on") or sann.get("depends-on")
+                if dep_ann and sname:
+                    for part in str(dep_ann).split(","):
+                        t = part.strip().lower()
+                        if t and t != sname.lower() and (sname.lower(), t) not in seen_k8s_edges:
+                            seen_k8s_edges.add((sname.lower(), t))
+                            k8s_edges.append([sname.lower(), t])
+        except Exception:  # noqa: BLE001 - CoreV1 Service list optional under minimal pod-only RBAC
+            pass
+
+        for pod in all_pods:
+            pmeta = getattr(pod, "metadata", None)
+            plabels = getattr(pmeta, "labels", None) or {}
+            pann = getattr(pmeta, "annotations", None) or {}
+            psvc = (
+                plabels.get("service")
+                or plabels.get("app")
+                or plabels.get("app.kubernetes.io/name")
+                or str(getattr(pmeta, "name", "") or "")
+            )
+            pcontainers = getattr(getattr(pod, "spec", None), "containers", None) or []
+            for src_svc, dst_svc in _infer_edges_from_container_spec(
+                str(psvc), pcontainers, pann, k8s_service_names
+            ):
+                if (src_svc, dst_svc) not in seen_k8s_edges:
+                    seen_k8s_edges.add((src_svc, dst_svc))
+                    k8s_edges.append([src_svc, dst_svc])
 
         pods = all_pods
         if incident.service:
@@ -361,6 +458,8 @@ class KubernetesCollector(Collector):
                     "crashloop": crashloop,
                     "oom_killed": oom_killed,
                     "restarts": total_restarts,
+                    "k8s_services": sorted(k8s_service_names),
+                    "dependency_edges": k8s_edges,
                 },
             ),
         )

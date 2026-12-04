@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     service_dependencies_json: Optional[str] = None
     topology_file: Optional[str] = None
     test_history_path: Optional[str] = None
+    test_model_path: Optional[str] = None
     junit_reports_dir: Optional[str] = None
     remediation_state_path: Optional[str] = None
 
@@ -117,6 +118,7 @@ class Settings(BaseSettings):
         "service_dependencies_json",
         "topology_file",
         "test_history_path",
+        "test_model_path",
         "junit_reports_dir",
         "remediation_state_path",
         mode="before",

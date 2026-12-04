@@ -196,3 +196,58 @@ def test_persisted_validation_history_and_junit_dir_feed_ml_selector(tmp_path):
     assert sel.selection_mode == "sklearn_logistic"
     selected_ids = [t.test_id for t in sel.selected_tests]
     assert "backend/tests/test_collectors.py" in selected_ids
+
+
+def test_joblib_model_persistence_retrain_and_incident_aware_selection(tmp_path):
+    from incident_agent.models import Severity
+    from incident_agent.validate import analyze_git_changes, retrain_selection_model
+
+    model_file = tmp_path / "selector.joblib"
+    history = build_synthetic_training_history()
+    svc = TestSelectionService(historical_records=history, min_training_samples=12)
+    saved_path = svc.save_model(model_file)
+    assert saved_path.is_file()
+
+    # Load saved joblib pipeline without passing training records
+    reloaded = TestSelectionService(historical_records=[], model_path=saved_path)
+    assert reloaded._pipeline is not None
+
+    req = TestSelectionRequest(
+        changed_files=["services/api/handler.py"],
+        affected_services=["api"],
+        dependent_services=["jaeger"],
+        root_cause_keywords=["trace", "jaeger", "latency"],
+        incident_severity=Severity.CRITICAL,
+        incident_report_id="rpt_inc_1",
+        code_change_metadata={"change_magnitude": 140},
+    )
+    res = reloaded.select_tests(req)
+    assert res.selection_mode == "sklearn_logistic"
+    assert res.selected_tests
+    assert any(
+        "downstream dependent service" in r or "aegis investigate root-cause hypothesis" in r.lower()
+        for t in res.selected_tests
+        for r in t.reasons
+    )
+
+    retrain_out = retrain_selection_model(
+        model_path=tmp_path / "retrained.joblib",
+        use_benchmark_history=True,
+    )
+    assert retrain_out.ml_active is True
+    assert retrain_out.model_path is not None
+    assert retrain_out.sample_count >= 12
+    assert retrain_out.baseline_comparison is not None
+
+    # Local Git diff analyzer reads actual repo commits/diffs safely
+    git_summary = analyze_git_changes(base_ref="HEAD~1", include_working_tree=False)
+    assert git_summary.head_sha
+    assert git_summary.recent_commits
+
+    client = TestClient(create_app())
+    r_git = client.get("/validate/git-diff?base_ref=HEAD~1")
+    assert r_git.status_code == 200
+    assert r_git.json()["head_sha"]
+    r_ret = client.post("/validate/retrain?use_benchmark_history=true")
+    assert r_ret.status_code == 200
+    assert r_ret.json()["ml_active"] is True

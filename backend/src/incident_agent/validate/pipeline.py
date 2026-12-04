@@ -6,6 +6,8 @@ from typing import Optional
 
 from ..config import Settings, get_settings
 from ..models import (
+    BeforeAfterFixComparison,
+    GitChangeSummary,
     ProposedFix,
     RemediationType,
     Report,
@@ -14,11 +16,13 @@ from ..models import (
     ValidationReport,
 )
 from .catalog import append_validation_history, load_persisted_test_history
+from .git_diff import analyze_git_changes
 from .runner import IsolatedTestRunner
 from .selector import (
     TestSelectionService,
     build_selection_request_from_report,
     build_synthetic_training_history,
+    retrain_selection_model,
 )
 
 
@@ -148,6 +152,64 @@ def generate_proposed_fix(report: Report) -> ProposedFix:
     )
 
 
+def compute_before_after_comparison(
+    before_results: list[TestCaseResult],
+    after_results: list[TestCaseResult],
+) -> BeforeAfterFixComparison:
+    """Compare regression test outcomes before vs. after a proposed fix."""
+    before_map = {r.test_id: r for r in before_results}
+    after_map = {r.test_id: r for r in after_results}
+    before_passed = sum(1 for r in before_results if r.status == "passed")
+    before_failed = sum(
+        1 for r in before_results if r.status in ("failed", "error", "timeout", "rejected")
+    )
+    after_passed = sum(1 for r in after_results if r.status == "passed")
+    after_failed = sum(
+        1 for r in after_results if r.status in ("failed", "error", "timeout", "rejected")
+    )
+
+    newly_passing: list[str] = []
+    newly_failing: list[str] = []
+    unchanged: list[str] = []
+    for tid in sorted(set(before_map) | set(after_map)):
+        b_res = before_map.get(tid)
+        a_res = after_map.get(tid)
+        if b_res and a_res:
+            b_ok = b_res.status == "passed"
+            a_ok = a_res.status == "passed"
+            if not b_ok and a_ok:
+                newly_passing.append(tid)
+            elif b_ok and not a_ok:
+                newly_failing.append(tid)
+            else:
+                unchanged.append(tid)
+        elif a_res and a_res.status == "passed":
+            newly_passing.append(tid)
+        elif a_res:
+            newly_failing.append(tid)
+
+    before_dur = sum(r.duration_ms for r in before_results)
+    after_dur = sum(r.duration_ms for r in after_results)
+    delta_ms = round(after_dur - before_dur, 2)
+    summary = (
+        f"Before={before_passed} passed/{before_failed} failed -> "
+        f"After={after_passed} passed/{after_failed} failed "
+        f"(newly_passing={len(newly_passing)}, newly_failing={len(newly_failing)}, "
+        f"duration_delta={delta_ms:+.1f} ms)."
+    )
+    return BeforeAfterFixComparison(
+        before_passed=before_passed,
+        before_failed=before_failed,
+        after_passed=after_passed,
+        after_failed=after_failed,
+        newly_passing=newly_passing,
+        newly_failing=newly_failing,
+        unchanged=unchanged,
+        duration_delta_ms=delta_ms,
+        summary=summary,
+    )
+
+
 def run_fix_validation(
     report: Report,
     req: ValidateReportRequest | None = None,
@@ -167,19 +229,57 @@ def run_fix_validation(
     ]:
         if svc and svc not in affected:
             affected.append(svc)
-    if report.change_attribution and report.change_attribution.suspected_change_id:
-        for chg in report.change_attribution.changes:
-            if chg.change_id == report.change_attribution.suspected_change_id:
-                for svc in chg.affected_services:
-                    if svc not in affected:
-                        affected.append(svc)
+    dependent_services: list[str] = []
+    linked_change_id: Optional[str] = None
+    if report.change_attribution:
+        dependent_services.extend(report.change_attribution.downstream_services)
+        linked_change_id = report.change_attribution.suspected_change_id
+        if linked_change_id:
+            for chg in report.change_attribution.changes:
+                if chg.change_id == linked_change_id:
+                    for svc in chg.affected_services:
+                        if svc not in affected:
+                            affected.append(svc)
     if not affected:
         affected = ["api"]
 
+    git_summary: Optional[GitChangeSummary] = None
+    changed_files = list(proposed_fix.changed_files)
+    change_magnitude = 0
+    if cfg.git_base_ref is not None:
+        git_summary = analyze_git_changes(base_ref=cfg.git_base_ref)
+        change_magnitude = git_summary.change_magnitude
+        for gf in git_summary.changed_files:
+            if gf not in changed_files:
+                changed_files.append(gf)
+
+    root_cause_keywords = [
+        report.root_cause.summary,
+        *(h.statement for h in report.root_cause.hypotheses[:3]),
+        *(f.statement for f in report.root_cause.observed_facts[:4]),
+    ]
+    prev_failures = (
+        [
+            r.test_id
+            for r in report.validation_report.test_results
+            if r.status in ("failed", "error", "timeout")
+        ]
+        if report.validation_report
+        else []
+    )
     sel_req = build_selection_request_from_report(
         affected_services=affected,
-        changed_files=proposed_fix.changed_files,
-        code_change_metadata={"action_type": proposed_fix.action_type.value},
+        changed_files=changed_files,
+        dependent_services=dependent_services,
+        root_cause_keywords=root_cause_keywords,
+        incident_severity=report.incident.severity,
+        incident_report_id=report.id,
+        linked_evidence_refs=list(report.root_cause.evidence_refs),
+        previous_failures=prev_failures,
+        code_change_metadata={
+            "action_type": proposed_fix.action_type.value,
+            "change_magnitude": change_magnitude,
+        },
         budget_ms=cfg.budget_ms,
     )
     sel_req.max_tests = cfg.max_tests
@@ -193,11 +293,23 @@ def run_fix_validation(
         )
         synthetic = build_synthetic_training_history() if cfg.use_benchmark_history else []
         history = [*persisted, *synthetic]
-        selection_service = TestSelectionService(historical_records=history)
+        selection_service = TestSelectionService(
+            historical_records=history,
+            model_path=active_settings.test_model_path,
+        )
 
     selection = selection_service.select_tests(sel_req)
     test_runner = runner or IsolatedTestRunner(timeout_seconds=cfg.timeout_seconds)
     results, env_meta = test_runner.execute_selected(selection.selected_tests)
+
+    baseline_res = list(cfg.baseline_results)
+    if not baseline_res and report.validation_report and report.validation_report.test_results:
+        baseline_res = list(report.validation_report.test_results)
+    before_after = (
+        compute_before_after_comparison(baseline_res, results)
+        if baseline_res
+        else None
+    )
 
     passed = sum(1 for r in results if r.status == "passed")
     failed = sum(1 for r in results if r.status in ("failed", "error", "timeout", "rejected"))
@@ -222,8 +334,13 @@ def run_fix_validation(
         report_id=report.id,
         proposed_fix=proposed_fix,
         affected_services=affected,
+        linked_evidence_refs=list(report.root_cause.evidence_refs),
+        linked_change_id=linked_change_id,
+        linked_hypothesis=report.root_cause.summary,
+        git_change_summary=git_summary,
         selection=selection,
         test_results=results,
+        before_after_comparison=before_after,
         status=overall,  # type: ignore[arg-type]
         passed_count=passed,
         failed_count=failed,
@@ -235,6 +352,13 @@ def run_fix_validation(
     )
     if active_settings.test_history_path:
         append_validation_history(active_settings.test_history_path, report, validation)
+        if active_settings.test_model_path:
+            retrain_selection_model(
+                history_path=active_settings.test_history_path,
+                junit_dir=active_settings.junit_reports_dir,
+                model_path=active_settings.test_model_path,
+                use_benchmark_history=cfg.use_benchmark_history,
+            )
     return validation
 
 

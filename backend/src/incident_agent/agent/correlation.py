@@ -6,7 +6,7 @@ import json
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Literal, Optional
 
 from ..collectors.jaeger import extract_trace_summary
 from ..models import (
@@ -60,6 +60,7 @@ class ServiceDependencyGraph:
 
     def __init__(self, edges: Iterable[tuple[str, str]] = ()) -> None:
         self._adj: dict[str, set[str]] = {}
+        self._rev_adj: dict[str, set[str]] = {}
         self.edges: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
         for src, dst in [*DEFAULT_SERVICE_DEPENDENCIES, *edges]:
@@ -71,6 +72,7 @@ class ServiceDependencyGraph:
                 seen.add((s, d))
                 self.edges.append((s, d))
                 self._adj.setdefault(s, set()).add(d)
+                self._rev_adj.setdefault(d, set()).add(s)
 
     def downstream_services(self, service: str) -> set[str]:
         """Return all transitive downstream dependencies of ``service``."""
@@ -85,20 +87,73 @@ class ServiceDependencyGraph:
             queue.extend(self._adj.get(cur, ()))
         return visited
 
+    def upstream_services(self, service: str) -> set[str]:
+        """Return all transitive upstream callers depending on ``service``."""
+        start = service.strip().lower()
+        visited: set[str] = set()
+        queue = deque(self._rev_adj.get(start, ()))
+        while queue:
+            cur = queue.popleft()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            queue.extend(self._rev_adj.get(cur, ()))
+        return visited
+
+    def dependency_distance(self, source: str, target: str) -> Optional[int]:
+        """Return shortest directed hop distance from ``source`` to ``target``."""
+        src = source.strip().lower()
+        dst = target.strip().lower()
+        if not src or not dst:
+            return None
+        if src == dst:
+            return 0
+        visited: set[str] = {src}
+        queue: deque[tuple[str, int]] = deque((nxt, 1) for nxt in self._adj.get(src, ()))
+        while queue:
+            cur, dist = queue.popleft()
+            if cur == dst:
+                return dist
+            if cur in visited:
+                continue
+            visited.add(cur)
+            for nxt in self._adj.get(cur, ()):
+                if nxt not in visited:
+                    queue.append((nxt, dist + 1))
+        return None
+
     def classify_relation(
         self, suspected_service: Optional[str], affected_services: list[str]
     ) -> str:
         """Classify whether ``affected_services`` impact ``suspected_service``."""
+        relation, _, _ = self.classify_relation_with_direction(
+            suspected_service, affected_services
+        )
+        return relation
+
+    def classify_relation_with_direction(
+        self, suspected_service: Optional[str], affected_services: list[str]
+    ) -> tuple[str, Literal["direct", "downstream", "upstream", "unrelated"], Optional[int]]:
+        """Classify relation, causal direction, and hop distance."""
         if not suspected_service or not affected_services:
-            return "unrelated"
+            return "unrelated", "unrelated", None
         target = suspected_service.strip().lower()
         normalized = [s.strip().lower() for s in affected_services if s and s.strip()]
         if target in normalized:
-            return "direct"
+            return "direct", "direct", 0
         downstream = self.downstream_services(target)
-        if any(svc in downstream for svc in normalized):
-            return "dependency"
-        return "unrelated"
+        down_hops = [
+            d for svc in normalized if svc in downstream and (d := self.dependency_distance(target, svc)) is not None
+        ]
+        if down_hops:
+            return "dependency", "downstream", min(down_hops)
+        upstream = self.upstream_services(target)
+        up_hops = [
+            d for svc in normalized if svc in upstream and (d := self.dependency_distance(svc, target)) is not None
+        ]
+        if up_hops:
+            return "unrelated", "upstream", min(up_hops)
+        return "unrelated", "unrelated", None
 
 
 def _resolve_incident_onset(incident: Incident, evidence: list[Evidence]) -> datetime:
@@ -212,6 +267,19 @@ def load_configured_service_dependencies(
     return edges
 
 
+def _extract_k8s_dependency_edges(evidence: list[Evidence]) -> list[tuple[str, str]]:
+    edges: list[tuple[str, str]] = []
+    for ev in evidence:
+        if ev.source != "kubernetes" or not ev.raw:
+            continue
+        raw_edges = ev.raw.get("dependency_edges")
+        if isinstance(raw_edges, list):
+            for pair in raw_edges:
+                if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                    edges.append((str(pair[0]), str(pair[1])))
+    return edges
+
+
 def correlate_changes(
     incident: Incident,
     evidence: list[Evidence],
@@ -224,6 +292,7 @@ def correlate_changes(
     if trace_summary is None:
         trace_summary = extract_trace_summary(evidence, collector_statuses)
 
+    k8s_edges = _extract_k8s_dependency_edges(evidence)
     custom_edges: list[tuple[str, str]] = list(extra_edges)
     raw_deps = (incident.labels or {}).get("dependencies", "")
     if raw_deps:
@@ -233,7 +302,7 @@ def correlate_changes(
                 custom_edges.append((a, b))
 
     graph = ServiceDependencyGraph(
-        edges=[*trace_summary.observed_service_edges, *custom_edges]
+        edges=[*trace_summary.observed_service_edges, *k8s_edges, *custom_edges]
     )
     onset = _resolve_incident_onset(incident, evidence)
     suspected_service = incident.service
@@ -267,9 +336,11 @@ def correlate_changes(
         commit_merged_at = _parse_dt(raw.get("commit_merged_at"))
         deployed_at = _parse_dt(raw.get("deployed_at"))
 
-        service_relation = graph.classify_relation(suspected_service, affected_services)
+        service_relation, dep_direction, dep_hops = graph.classify_relation_with_direction(
+            suspected_service, affected_services
+        )
         if not suspected_service and affected_services:
-            service_relation = "direct"
+            service_relation, dep_direction, dep_hops = "direct", "direct", 0
 
         support = _collect_telemetry_support(
             raw, affected_services, evidence, trace_summary
@@ -309,10 +380,15 @@ def correlate_changes(
                 if service_relation == "unrelated":
                     classification = "innocent_unrelated_service"
                     score = 0.1
+                    dir_note = (
+                        f"an upstream caller ({dep_hops}-hop upstream, not a downstream dependency)"
+                        if dep_direction == "upstream"
+                        else "not in the dependency path"
+                    )
                     explanation = (
                         f"Deployed {round(max(0.0, delta_min), 1)}m before onset to "
-                        f"{', '.join(affected_services) or 'unrelated service'}, which is not "
-                        f"in the dependency path of '{suspected_service}'."
+                        f"{', '.join(affected_services) or 'unrelated service'}, which is "
+                        f"{dir_note} of '{suspected_service}'."
                     )
                     innocent_deployments.append(change_id)
                 elif service_relation == "direct":
@@ -330,9 +406,14 @@ def correlate_changes(
                         else "possible_dependency_contributor"
                     )
                     score = round(min(0.92, 0.62 + 0.08 * len(support)), 2)
+                    hop_desc = (
+                        f"{dep_hops}-hop indirect downstream dependency"
+                        if dep_hops and dep_hops > 1
+                        else "downstream dependency"
+                    )
                     explanation = (
-                        f"Deployed {round(max(0.0, delta_min), 1)}m before onset to downstream "
-                        f"dependency {', '.join(affected_services)} of '{suspected_service}'."
+                        f"Deployed {round(max(0.0, delta_min), 1)}m before onset to {hop_desc} "
+                        f"{', '.join(affected_services)} of '{suspected_service}'."
                     )
 
         # Synchronize the Evidence item's anomaly flag with correlation truth.
@@ -367,6 +448,7 @@ def correlate_changes(
                 incident_onset_at=onset,
                 temporal_relation=temporal_relation,
                 service_relation=service_relation,
+                dependency_direction=dep_direction,
                 telemetry_support=support,
                 classification=classification,
                 correlation_score=score,
@@ -400,6 +482,9 @@ def correlate_changes(
     else:
         summary = "No commit or deployment records collected for temporal correlation."
 
+    upstream_svcs = sorted(graph.upstream_services(suspected_service)) if suspected_service else []
+    downstream_svcs = sorted(graph.downstream_services(suspected_service)) if suspected_service else []
+
     return ChangeAttributionReport(
         incident_onset_at=onset,
         suspected_service=suspected_service,
@@ -409,5 +494,7 @@ def correlate_changes(
         post_onset_deployments=post_onset_deployments,
         unconfirmed_commits=unconfirmed_commits,
         dependency_edges=graph.edges,
+        upstream_services=upstream_svcs,
+        downstream_services=downstream_svcs,
         summary=summary,
     )

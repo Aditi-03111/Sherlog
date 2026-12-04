@@ -348,3 +348,104 @@ def test_gemini_provider_handles_legacy_sdk_schema_ref_rejection(monkeypatch):
     assert status == "ok"
     assert rc.evidence_refs == ["ev_1"]
     assert len(calls) == 2 and calls[0] is not None and calls[1] is None
+
+
+def test_claim_level_evidence_mapping_rejects_unrelated_existing_citations():
+    from incident_agent.llm.prompts import parse_root_cause
+    from incident_agent.models import EvidenceKind, Severity
+
+    ev_list = [
+        Evidence(
+            id="ev_css",
+            source="github",
+            kind=EvidenceKind.DEPLOYMENT,
+            service="frontend",
+            summary="Frontend CSS spacing deploy 2m before onset",
+            detail="[innocent_unrelated_service] unrelated frontend change",
+            severity=Severity.INFO,
+            anomalous=False,
+        ),
+        Evidence(
+            id="ev_cpu",
+            source="prometheus",
+            kind=EvidenceKind.METRIC,
+            service="api",
+            summary="CPU usage is healthy at 18%",
+            severity=Severity.INFO,
+            anomalous=False,
+        ),
+        Evidence(
+            id="ev_oom",
+            source="kubernetes",
+            kind=EvidenceKind.K8S_EVENT,
+            service="checkout-worker",
+            summary="Pod checkout-worker killed with OOMKilled (exit_code=137)",
+            severity=Severity.CRITICAL,
+            anomalous=True,
+        ),
+    ]
+    # Existing IDs ev_css (excluded innocent deploy) and ev_cpu (healthy CPU) are cited for DB pool fault
+    llm_json = (
+        '{"summary": "PostgreSQL database connection pool exhausted due to faulty deployment", '
+        '"confidence": 0.91, '
+        '"contributing_factors": ["[ev_cpu] Database pool saturated", "[ev_oom] Worker OOMKilled exit 137"], '
+        '"evidence_refs": ["ev_css", "ev_cpu"], '
+        '"alternative_hypotheses": [{"statement": "Container OOMKilled under load", "confidence": 0.4, "evidence_refs": ["ev_oom"], "rationale": "Exit 137 observed"}], '
+        '"uncertainty_notes": [], "insufficient_evidence": false, '
+        '"recommended_action": "rollback", "recommendation_detail": "Rollback", "risk": "Low"}'
+    )
+    rc = parse_root_cause(llm_json, evidence=ev_list)
+    assert rc.claim_mappings
+    summary_map = next(m for m in rc.claim_mappings if m.claim_id == "claim_summary")
+    assert summary_map.supported is False
+    assert summary_map.verified_support_ids == []
+    assert set(summary_map.weak_or_mismatch_ids) == {"ev_css", "ev_cpu"}
+    assert rc.insufficient_evidence is True
+    assert rc.citation_audit is not None
+    assert rc.citation_audit.weak_citations_count >= 2
+    assert rc.citation_audit.unsupported_claims_count >= 1
+    assert any("claim-level audit" in n.lower() for n in rc.uncertainty_notes)
+
+    alt_map = next(m for m in rc.claim_mappings if m.claim_id == "hyp_2")
+    assert alt_map.supported is True
+    assert alt_map.verified_support_ids == ["ev_oom"]
+
+
+def test_claim_level_evidence_mapping_verifies_aligned_claims():
+    from incident_agent.llm.prompts import parse_root_cause
+    from incident_agent.models import EvidenceKind, Severity
+
+    ev_list = [
+        Evidence(
+            id="ev_db",
+            source="loki",
+            kind=EvidenceKind.LOG,
+            service="api",
+            summary="psycopg2 OperationalError: QueuePool limit timeout on database",
+            severity=Severity.HIGH,
+            anomalous=True,
+        ),
+        Evidence(
+            id="ev_dep",
+            source="github",
+            kind=EvidenceKind.DEPLOYMENT,
+            service="api",
+            summary="Deployed SQLALCHEMY_POOL_SIZE=5 change",
+            severity=Severity.HIGH,
+            anomalous=True,
+        ),
+    ]
+    llm_json = (
+        '{"summary": "Recent deployment reduced PostgreSQL connection pool causing DB timeouts", '
+        '"confidence": 0.9, '
+        '"contributing_factors": ["[ev_db] QueuePool timeout errors in api logs"], '
+        '"evidence_refs": ["ev_db", "ev_dep"], '
+        '"alternative_hypotheses": [], "uncertainty_notes": [], "insufficient_evidence": false, '
+        '"recommended_action": "rollback", "recommendation_detail": "Revert pool config", "risk": "Low"}'
+    )
+    rc = parse_root_cause(llm_json, evidence=ev_list)
+    assert rc.insufficient_evidence is False
+    assert rc.citation_audit is not None
+    assert rc.citation_audit.claim_support_rate == 1.0
+    assert rc.citation_audit.weak_citations_count == 0
+    assert all(m.supported for m in rc.claim_mappings)

@@ -50,14 +50,14 @@
 
 ### Module 1 — Aegis Investigate
 - **Strict `LIVE` vs. `MOCK` Separation:** When `MOCK_MODE=false`, unconfigured collectors report `unconfigured` and failures report `error`; synthetic data is never silently substituted. Failed Gemini calls surface explicit `error` states (`timeout`, `rate_limit`, `auth`, `schema`, `citation`) while preserving collected partial telemetry.
-- **Backend Evidence Verification:** Every finding receives an `ev_*` ID, deterministic SHA-256 `fingerprint`, `source`, `service`, and UTC `timestamp`. The backend separates `ObservedFact` items (constructed directly from verified `Evidence`) from AI-generated `Hypothesis` & `alternative_hypotheses`, audits all citations (`CitationAudit`), strips/flags hallucinated references, and explicitly reports `uncertainty_notes` and `insufficient_evidence`.
-- **Change-Aware Investigation:** Distinguishes `commit_created_at`, `commit_merged_at`, `deployed_at`, and `incident_onset_at` (never treating Git commit timestamps as proof of deployment). Evaluates service dependencies (`ServiceDependencyGraph` + observed OTel edges) to isolate culprit changes while explicitly excluding **innocent unrelated-service deployments** and **post-onset deployments**.
+- **Backend Evidence & Claim-Level Verification:** Every finding receives an `ev_*` ID, deterministic SHA-256 `fingerprint`, `source`, `service`, and UTC `timestamp`. The backend separates `ObservedFact` items (constructed directly from verified `Evidence`) from AI-generated `Hypothesis` & `alternative_hypotheses`, verifies both citation ID existence (`CitationAudit`) AND **claim-level content support** (`ClaimEvidenceMapping`, never treating ID existence alone as proof of claim support), strips hallucinations, and flags `uncertainty_notes` / `insufficient_evidence`.
+- **Change-Aware Investigation & Upstream/Downstream Topology:** Distinguishes `commit_created_at`, `commit_merged_at`, `deployed_at`, and `incident_onset_at` (never treating Git commit timestamps as proof of deployment). Builds a directed service dependency graph from **Jaeger OTel spans**, **Kubernetes Service/Pod env & annotation metadata**, and optional **`SERVICE_DEPENDENCIES_JSON` / `TOPOLOGY_FILE`**, classifying direct, downstream (1-hop & indirect multi-hop), upstream caller, and unrelated deployments without inferring causality from temporal proximity alone.
 - **OpenTelemetry / Jaeger Integration:** `JaegerTraceCollector` retrieves `trace_id`, `span_id`, `parent_span_id`, `service_name`, `operation_name`, `duration_ms`, error flags, and `db_latency_ms`, never fabricating trace spans when unavailable.
 
 ### Module 2 — Aegis Validate
-- **ML-Based Test Selection:** Extracts 9 explainable features (file/module overlap, service match, component token Jaccard, historical failure rate, recent failures, co-failure rate, high-risk change flag, UI/Playwright relevance, log duration). Uses Scikit-learn `Pipeline(StandardScaler, LogisticRegression)` when sufficient chronological history exists, or explicitly drops to `DeterministicTestSelector`.
-- **Isolated Regression Execution:** Executes strictly allowlisted `pytest` suites and browser-relevant `playwright` checks inside an isolated temporary sandbox with stripped production credentials, forced `MOCK_MODE=true`, bounded timeouts, and POSIX rlimits.
-- **Fix Validation Workflow:** Generates a structured `ProposedFix`, selects tests, runs them in isolation, and emits a `ValidationReport` (`pass` / `fail` / `incomplete`) with the mandatory caveat that passing sandbox tests do not automatically prove live production resolution.
+- **Git Diff & Incident-Aware ML Test Selection:** Combines local `git diff` / commit analysis (`validate/git_diff.py`) with `Aegis Investigate` root-cause hypotheses, severity, and downstream service dependencies across 11 explainable features. Uses Scikit-learn `Pipeline(StandardScaler, LogisticRegression)` with Joblib persistence (`TEST_MODEL_PATH`), persisted execution feedback (`TEST_HISTORY_PATH`, `JUNIT_REPORTS_DIR`, `POST /validate/retrain`), and explicit fallback to `DeterministicTestSelector`.
+- **Isolated Regression Execution & CI Integration:** Executes strictly allowlisted `pytest` suites and browser-relevant `playwright` checks inside an isolated temporary sandbox with stripped production credentials, forced `MOCK_MODE=true`, bounded timeouts, POSIX rlimits, and CI workflow ([aegis-validate.yml](.github/workflows/aegis-validate.yml)).
+- **Evidence-Linked Before/After Fix Validation:** Generates a structured `ProposedFix`, links incident evidence refs & suspected changes, compares pre-fix vs. post-fix test results (`BeforeAfterFixComparison`), and emits a `ValidationReport` (`pass` / `fail` / `incomplete`) with the mandatory caveat that passing sandbox tests do not automatically prove live production resolution.
 
 ### Module 3 — Aegis Remediate & Security
 - **Human-Controlled Gate:** Builds structured `RemediationPlan` objects with before/after config diffs, dry-run previews, impact/rollback plans, validation banners, operator identity + timestamp tracking, and immutable `RemediationAuditRecord` entries.
@@ -88,7 +88,7 @@ aegis --serve
 ### Testing & Linting
 
 ```bash
-python -m pytest -p no:langsmith -q
+python -m pytest -q
 python -m ruff check . ops/observability
 ```
 
@@ -114,6 +114,8 @@ See [docs/EVALUATION.md](docs/EVALUATION.md) for the complete 10-scenario evalua
 | `GET` | `/reports/{id}/markdown` | Export incident report as Markdown |
 | `POST` | `/reports/{id}/approval` | Backward-compatible human approval/rejection gate |
 | `POST` | `/validate/select` | Run ML / fallback regression test selection service |
+| `GET` | `/validate/git-diff` | Inspect local Git diff & commit magnitude feeding validation |
+| `POST` | `/validate/retrain` | Retrain Scikit-learn selector from feedback/JUnit logs & save Joblib artifact |
 | `POST` | `/reports/{id}/validate` | Generate proposed fix, select tests, execute in sandbox, persist `ValidationReport` |
 | `GET` | `/reports/{id}/validation` | Retrieve validation report |
 | `GET` | `/reports/{id}/remediation` | Build/refresh `RemediationPlan` with config diff & validation banner |

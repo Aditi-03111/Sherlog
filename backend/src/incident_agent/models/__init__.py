@@ -291,6 +291,11 @@ class TestSelectionRequest(BaseModel):
     changed_files: list[str] = Field(default_factory=list)
     changed_components: list[str] = Field(default_factory=list)
     affected_services: list[str] = Field(default_factory=list)
+    dependent_services: list[str] = Field(default_factory=list)
+    root_cause_keywords: list[str] = Field(default_factory=list)
+    incident_severity: Optional[Severity] = None
+    incident_report_id: Optional[str] = None
+    linked_evidence_refs: list[str] = Field(default_factory=list)
     code_change_metadata: dict[str, Any] = Field(default_factory=dict)
     previous_failures: list[str] = Field(default_factory=list)
     budget_ms: Optional[float] = None
@@ -377,6 +382,48 @@ class TestCaseResult(BaseModel):
     failure_detail: Optional[str] = None
 
 
+class GitChangeSummary(BaseModel):
+    """Local Git diff / commit inspection summary used to feed Aegis Validate."""
+
+    repo_root: str = ""
+    base_ref: Optional[str] = None
+    head_sha: Optional[str] = None
+    changed_files: list[str] = Field(default_factory=list)
+    changed_components: list[str] = Field(default_factory=list)
+    insertions: int = 0
+    deletions: int = 0
+    change_magnitude: int = 0
+    recent_commits: list[str] = Field(default_factory=list)
+
+
+class BeforeAfterFixComparison(BaseModel):
+    """Comparison between pre-fix baseline validation results and post-fix execution."""
+
+    before_passed: int = 0
+    before_failed: int = 0
+    after_passed: int = 0
+    after_failed: int = 0
+    newly_passing: list[str] = Field(default_factory=list)
+    newly_failing: list[str] = Field(default_factory=list)
+    unchanged: list[str] = Field(default_factory=list)
+    duration_delta_ms: float = 0.0
+    summary: str = ""
+
+
+class ValidationRetrainResponse(BaseModel):
+    """Response returned when retraining the ML test selection model from feedback logs."""
+
+    model_config = ConfigDict(protected_namespaces=())
+
+    model_path: Optional[str] = None
+    sample_count: int = 0
+    ml_active: bool = False
+    model_name: str = "deterministic-heuristic-v1"
+    training_error: Optional[str] = None
+    baseline_comparison: Optional[SelectionBaselineComparison] = None
+    retrained_at: datetime = Field(default_factory=_utcnow)
+
+
 class ValidationReport(BaseModel):
     """End-to-end Aegis Validate result linking diagnosis, test selection, and isolated runs."""
 
@@ -384,8 +431,13 @@ class ValidationReport(BaseModel):
     report_id: str
     proposed_fix: ProposedFix
     affected_services: list[str] = Field(default_factory=list)
+    linked_evidence_refs: list[str] = Field(default_factory=list)
+    linked_change_id: Optional[str] = None
+    linked_hypothesis: Optional[str] = None
+    git_change_summary: Optional[GitChangeSummary] = None
     selection: TestSelectionResult
     test_results: list[TestCaseResult] = Field(default_factory=list)
+    before_after_comparison: Optional[BeforeAfterFixComparison] = None
     status: Literal["pass", "fail", "incomplete"] = "incomplete"
     passed_count: int = 0
     failed_count: int = 0
@@ -409,6 +461,8 @@ class ValidateReportRequest(BaseModel):
     timeout_seconds: float = Field(35.0, ge=2.0, le=60.0)
     use_benchmark_history: bool = True
     include_playwright: bool = True
+    git_base_ref: Optional[str] = None
+    baseline_results: list[TestCaseResult] = Field(default_factory=list)
 
 
 # ---- Aegis Remediate (Human-Controlled Recovery) ----

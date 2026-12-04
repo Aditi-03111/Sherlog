@@ -12,14 +12,24 @@ from ..models import CandidateTest, TestHistoryRecord, TestSelectionRequest
 FEATURE_NAMES: tuple[str, ...] = (
     "file_overlap_score",
     "service_match",
+    "dependency_match",
     "component_token_jaccard",
     "historical_fail_rate",
     "recent_failure_flag",
     "co_failure_rate",
     "high_risk_change",
+    "incident_risk_score",
     "ui_relevance",
     "duration_log_ms",
 )
+
+_SEVERITY_RISK: dict[str, float] = {
+    "critical": 1.0,
+    "high": 0.75,
+    "medium": 0.5,
+    "low": 0.25,
+    "info": 0.1,
+}
 
 _HIGH_RISK_PATTERNS = (
     ".github/workflows",
@@ -139,7 +149,7 @@ def extract_feature_vector(
     if matched_files:
         reasons.append(f"Direct file/module match: {', '.join(dict.fromkeys(matched_files[:3]))}")
 
-    # 2. Affected service / component match
+    # 2. Affected service / component match & incident dependency match
     req_services = {s.strip().lower() for s in [*request.affected_services, *request.changed_components] if s.strip()}
     cand_services = {s.strip().lower() for s in candidate.services if s.strip()}
     matched_svcs = sorted(req_services & cand_services)
@@ -147,9 +157,20 @@ def extract_feature_vector(
     if matched_svcs:
         reasons.append(f"Covers affected service/component: {', '.join(matched_svcs)}")
 
-    # 3. Token Jaccard similarity across paths, components, and tags
+    dep_services = {s.strip().lower() for s in request.dependent_services if s.strip()} - req_services
+    matched_deps = sorted(dep_services & cand_services)
+    dependency_match = 1.0 if matched_deps else 0.0
+    if matched_deps:
+        reasons.append(f"Covers downstream dependent service: {', '.join(matched_deps)}")
+
+    # 3. Token Jaccard similarity across paths, components, root-cause hypotheses, and tags
     req_tokens = set()
-    for txt in [*request.changed_files, *request.changed_components, *request.affected_services]:
+    for txt in [
+        *request.changed_files,
+        *request.changed_components,
+        *request.affected_services,
+        *request.root_cause_keywords,
+    ]:
         req_tokens.update(_tokenize(txt))
     cand_tokens = set()
     for txt in [candidate.test_id, *candidate.source_files, *candidate.services, *candidate.tags]:
@@ -157,7 +178,7 @@ def extract_feature_vector(
     union = req_tokens | cand_tokens
     token_jaccard = round(len(req_tokens & cand_tokens) / len(union), 4) if union else 0.0
     if token_jaccard >= 0.15 and not matched_files and not matched_svcs:
-        reasons.append(f"Token similarity ({token_jaccard:.2f}) with changed components")
+        reasons.append(f"Incident/component token similarity ({token_jaccard:.2f})")
 
     # 4. Historical failure rate
     tot = history.total_runs.get(candidate.test_id, 0)
@@ -190,23 +211,40 @@ def extract_feature_vector(
     if high_risk > 0:
         reasons.append("High-risk core/config/CI change detected")
 
-    # 8. UI / Playwright relevance
+    # 8. Incident-aware risk score (severity + Git change magnitude + hypothesis tag match)
+    sev_val = (
+        request.incident_severity.value
+        if hasattr(request.incident_severity, "value")
+        else str(request.incident_severity or "").lower()
+    )
+    sev_score = _SEVERITY_RISK.get(sev_val, 0.35 if request.incident_report_id else 0.0)
+    raw_mag = float((request.code_change_metadata or {}).get("change_magnitude") or 0.0)
+    mag_boost = min(0.3, raw_mag / 500.0) if raw_mag > 0 else 0.0
+    hyp_tokens = {_tokenize_item for txt in request.root_cause_keywords for _tokenize_item in _tokenize(txt)}
+    hyp_hit = 0.25 if (hyp_tokens & cand_tokens) and (service_match or dependency_match or file_overlap) else 0.0
+    incident_risk_score = round(min(1.0, sev_score * 0.65 + mag_boost + hyp_hit), 4)
+    if hyp_hit > 0:
+        reasons.append("Aligned with Aegis Investigate root-cause hypothesis")
+
+    # 9. UI / Playwright relevance
     ui_change = is_ui_relevant_change(request)
     ui_relevance = 1.0 if (candidate.runner == "playwright" and ui_change) else 0.0
     if ui_relevance > 0:
         reasons.append("Browser/UI files or frontend service affected")
 
-    # 9. Duration log
+    # 10. Duration log
     duration_log = round(math.log1p(max(1.0, candidate.estimated_duration_ms)), 4)
 
     vec = [
         file_overlap,
         service_match,
+        dependency_match,
         token_jaccard,
         hist_fail_rate,
         recent_failure,
         co_failure_rate,
         high_risk,
+        incident_risk_score,
         ui_relevance,
         duration_log,
     ]
