@@ -56,7 +56,7 @@ def plan_node(state: AgentState, settings: Settings) -> AgentState:
     incident: Incident = state["incident"]
     plan = make_plan(incident, settings)
     timeline = list(state.get("timeline", []))
-    timeline.append(f"{_fmt_ts(incident.created_at)} 🚨 Alert received: {incident.title}")
+    timeline.append(f"{_fmt_ts(incident.created_at)} [ALERT] {incident.title}")
     return {
         **state,
         "plan": plan,

@@ -64,7 +64,7 @@
   function severityIcon(sev) {
     switch (sev) {
       case "critical":
-        return "⛔";
+        return "■";
       case "high":
         return "▲";
       case "medium":
@@ -72,7 +72,7 @@
       case "low":
         return "●";
       default:
-        return "ℹ";
+        return "·";
     }
   }
 
@@ -101,7 +101,7 @@
       ]);
     }
     return el("span", { className: "badge badge-high" }, [
-      el("span", { "aria-hidden": "true", textContent: "⏳" }),
+      el("span", { "aria-hidden": "true", textContent: "○" }),
       " Pending Approval",
     ]);
   }
@@ -555,7 +555,7 @@
     const provAlert = $("#provider-alert");
     if (report.provider_error) {
       provAlert.hidden = false;
-      provAlert.textContent = `⚠ Reasoning issue (${report.provider}): ${report.provider_error}`;
+      provAlert.textContent = `[!] Reasoning issue (${report.provider}): ${report.provider_error}`;
     } else {
       provAlert.hidden = true;
       provAlert.textContent = "";
@@ -1226,7 +1226,7 @@
     const rows = filtered.map((item) => {
       const statusBadge = item.anomalous
         ? el("span", { className: "badge badge-critical" }, [
-            el("span", { "aria-hidden": "true", textContent: "⚠" }),
+            el("span", { "aria-hidden": "true", textContent: "▲" }),
             " Anomaly",
           ])
         : el("span", { className: "badge badge-ok" }, [

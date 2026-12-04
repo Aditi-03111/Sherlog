@@ -25,7 +25,7 @@ def _sample_report() -> Report:
     report = Report(
         incident=incident,
         root_cause=root_cause,
-        timeline=["🚨 Alert received", "→ reasoning: done"],
+        timeline=["[ALERT] Alert received", "→ reasoning: done"],
         similar_incidents=[
             SimilarIncident(
                 report_id="rpt_abc123",

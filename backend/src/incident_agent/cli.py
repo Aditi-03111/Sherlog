@@ -22,7 +22,7 @@ from .reporting import report_to_markdown
 def _print_report(report) -> None:
     rc = report.root_cause
     print("\n" + "=" * 68)
-    print(f"🚨 INCIDENT REPORT  ({report.id})")
+    print(f"[REPORT] INCIDENT REPORT ({report.id})")
     print("=" * 68)
     print(f"Incident : {report.incident.title}")
     print(f"Mode     : {report.mode}")

@@ -232,7 +232,7 @@ def report_to_markdown(report: Report) -> str:
         lines.append("| ID | Source | Kind | Anomalous | Summary |")
         lines.append("| --- | --- | --- | --- | --- |")
         for e in report.evidence:
-            flag = "⚠️ Yes" if e.anomalous else "No"
+            flag = "[!] Yes" if e.anomalous else "No"
             lines.append(
                 f"| `{e.id}` | {e.source} | {e.kind.value} | {flag} | {e.summary} |"
             )
