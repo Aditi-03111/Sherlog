@@ -464,3 +464,40 @@ def test_end_to_end_investigation_excludes_innocent_deploy_in_mock_pipeline(
     assert report.change_attribution.suspected_change_id is None
     # Should NOT blame frontend deploy with ROLLBACK
     assert report.root_cause.recommended_action != RemediationType.ROLLBACK
+
+
+def test_configured_service_dependencies_json_and_topology_file(tmp_path):
+    from incident_agent.agent.correlation import load_configured_service_dependencies
+
+    topo = tmp_path / "topology.json"
+    topo.write_text('{"billing": ["fraud-check"], "fraud-check": ["ledger-db"]}', encoding="utf-8")
+
+    edges = load_configured_service_dependencies(
+        service_dependencies_json='[["api", "billing"]]',
+        topology_file=str(topo),
+    )
+    assert ("api", "billing") in edges
+    assert ("billing", "fraud-check") in edges
+    assert ("fraud-check", "ledger-db") in edges
+
+    onset = datetime(2026, 12, 3, 10, 0, 0, tzinfo=timezone.utc)
+    incident = Incident(title="API billing outage", service="api", created_at=onset)
+    ev = [
+        Evidence(
+            id="ev_1",
+            source="github",
+            kind=EvidenceKind.DEPLOYMENT,
+            service="ledger-db",
+            summary="Ledger DB schema change",
+            anomalous=True,
+            raw={
+                "commit_sha": "ldg123",
+                "deployment_id": "dep_ledger_1",
+                "affected_services": ["ledger-db"],
+                "deployed_at": (onset - timedelta(minutes=6)).isoformat(),
+            },
+        )
+    ]
+    attribution = correlate_changes(incident, ev, extra_edges=edges)
+    assert attribution.suspected_change_id == "dep_ledger_1"
+    assert attribution.changes[0].service_relation == "dependency"

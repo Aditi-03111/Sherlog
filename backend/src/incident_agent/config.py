@@ -89,6 +89,13 @@ class Settings(BaseSettings):
     collector_timeout_seconds: float = 10.0
     collector_max_retries: int = 1
 
+    # ---- Topology, Validation & Remediation Persistence ----
+    service_dependencies_json: Optional[str] = None
+    topology_file: Optional[str] = None
+    test_history_path: Optional[str] = None
+    junit_reports_dir: Optional[str] = None
+    remediation_state_path: Optional[str] = None
+
     @field_validator(
         "llm_model",
         "gemini_api_key",
@@ -107,6 +114,11 @@ class Settings(BaseSettings):
         "database_url",
         "redis_url",
         "api_auth_token",
+        "service_dependencies_json",
+        "topology_file",
+        "test_history_path",
+        "junit_reports_dir",
+        "remediation_state_path",
         mode="before",
     )
     @classmethod

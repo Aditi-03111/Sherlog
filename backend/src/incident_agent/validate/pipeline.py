@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from ..config import Settings, get_settings
 from ..models import (
     ProposedFix,
     RemediationType,
@@ -12,6 +13,7 @@ from ..models import (
     ValidateReportRequest,
     ValidationReport,
 )
+from .catalog import append_validation_history, load_persisted_test_history
 from .runner import IsolatedTestRunner
 from .selector import (
     TestSelectionService,
@@ -152,6 +154,7 @@ def run_fix_validation(
     *,
     runner: IsolatedTestRunner | None = None,
     selection_service: TestSelectionService | None = None,
+    settings: Settings | None = None,
 ) -> ValidationReport:
     """Connect Aegis Investigate -> Fix proposal -> ML test selection -> Isolated execution."""
     cfg = req or ValidateReportRequest()
@@ -182,8 +185,14 @@ def run_fix_validation(
     sel_req.max_tests = cfg.max_tests
     sel_req.include_playwright = cfg.include_playwright
 
+    active_settings = settings or get_settings()
     if selection_service is None:
-        history = build_synthetic_training_history() if cfg.use_benchmark_history else []
+        persisted = load_persisted_test_history(
+            history_path=active_settings.test_history_path,
+            junit_dir=active_settings.junit_reports_dir,
+        )
+        synthetic = build_synthetic_training_history() if cfg.use_benchmark_history else []
+        history = [*persisted, *synthetic]
         selection_service = TestSelectionService(historical_records=history)
 
     selection = selection_service.select_tests(sel_req)
@@ -209,7 +218,7 @@ def run_fix_validation(
         f"selected target(s) ({total_dur} ms)."
     )
 
-    return ValidationReport(
+    validation = ValidationReport(
         report_id=report.id,
         proposed_fix=proposed_fix,
         affected_services=affected,
@@ -224,6 +233,9 @@ def run_fix_validation(
         summary=summary,
         isolated_environment=env_meta,
     )
+    if active_settings.test_history_path:
+        append_validation_history(active_settings.test_history_path, report, validation)
+    return validation
 
 
 def summarize_test_results(results: list[TestCaseResult]) -> dict[str, Optional[float | int]]:

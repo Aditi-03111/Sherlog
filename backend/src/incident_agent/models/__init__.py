@@ -137,6 +137,23 @@ class Hypothesis(BaseModel):
     rationale: str = ""
 
 
+class ClaimEvidenceMapping(BaseModel):
+    """Claim-level verification checking both ID existence and content alignment."""
+
+    claim_id: str
+    claim_type: Literal[
+        "summary", "hypothesis", "alternative_hypothesis", "contributing_factor"
+    ]
+    claim_text: str
+    cited_evidence_ids: list[str] = Field(default_factory=list)
+    verified_support_ids: list[str] = Field(default_factory=list)
+    weak_or_mismatch_ids: list[str] = Field(default_factory=list)
+    unverified_ids: list[str] = Field(default_factory=list)
+    supported: bool = False
+    support_score: float = Field(ge=0.0, le=1.0, default=0.0)
+    verification_reason: str = ""
+
+
 class CitationAudit(BaseModel):
     """Backend verification summary for evidence citations."""
 
@@ -146,6 +163,9 @@ class CitationAudit(BaseModel):
     rejected_refs: list[str] = Field(default_factory=list)
     validity_rate: float = 1.0
     has_hallucinations: bool = False
+    unsupported_claims_count: int = 0
+    weak_citations_count: int = 0
+    claim_support_rate: float = 1.0
 
 
 class LLMUsage(BaseModel):
@@ -210,6 +230,9 @@ class ChangeRecord(BaseModel):
     incident_onset_at: Optional[datetime] = None
     temporal_relation: str = "unknown"
     service_relation: str = "unrelated"
+    dependency_direction: Literal["direct", "downstream", "upstream", "unrelated"] = (
+        "unrelated"
+    )
     telemetry_support: list[str] = Field(default_factory=list)
     classification: str = "unrelated"
     correlation_score: float = 0.0
@@ -227,6 +250,8 @@ class ChangeAttributionReport(BaseModel):
     post_onset_deployments: list[str] = Field(default_factory=list)
     unconfirmed_commits: list[str] = Field(default_factory=list)
     dependency_edges: list[tuple[str, str]] = Field(default_factory=list)
+    upstream_services: list[str] = Field(default_factory=list)
+    downstream_services: list[str] = Field(default_factory=list)
     summary: str = ""
 
 
@@ -473,6 +498,7 @@ class RootCause(BaseModel):
     uncertainty_notes: list[str] = Field(default_factory=list)
     insufficient_evidence: bool = False
     citation_audit: Optional[CitationAudit] = None
+    claim_mappings: list[ClaimEvidenceMapping] = Field(default_factory=list)
     recommended_action: RemediationType = RemediationType.INVESTIGATE
     recommendation_detail: str = ""
     risk: str = ""

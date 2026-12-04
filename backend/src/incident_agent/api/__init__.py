@@ -32,6 +32,7 @@ from ..remediate import (
     RemediationGateError,
     build_or_refresh_remediation_plan,
     execute_remediation,
+    get_demo_target,
     preview_dry_run,
     record_remediation_decision,
 )
@@ -41,6 +42,7 @@ from ..store import get_store
 from ..validate import (
     TestSelectionService,
     build_synthetic_training_history,
+    load_persisted_test_history,
     run_fix_validation,
 )
 
@@ -275,7 +277,13 @@ def select_regression_tests(
     include_baseline_eval: bool = Query(False),
 ) -> TestSelectionResult:
     """Select and prioritize regression tests with explainable ML or deterministic fallback."""
-    history = build_synthetic_training_history() if use_benchmark_history else []
+    settings = get_settings()
+    persisted = load_persisted_test_history(
+        history_path=settings.test_history_path,
+        junit_dir=settings.junit_reports_dir,
+    )
+    synthetic = build_synthetic_training_history() if use_benchmark_history else []
+    history = [*persisted, *synthetic]
     service = TestSelectionService(historical_records=history)
     return service.select_tests(req, include_baseline_eval=include_baseline_eval)
 
@@ -297,7 +305,7 @@ def validate_report_fix(
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
 
-    validation = run_fix_validation(report, req=req)
+    validation = run_fix_validation(report, req=req, settings=settings)
     report.validation_report = validation
     report.timeline.append(
         f"→ validate ({validation.status}): {validation.passed_count} passed, "
@@ -410,8 +418,13 @@ def execute_report_remediation(
     report = store.get(report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
+    settings = get_settings()
     try:
-        plan = execute_remediation(report, req)
+        plan = execute_remediation(
+            report,
+            req,
+            demo_target=get_demo_target(settings.remediation_state_path),
+        )
     except RemediationGateError as exc:
         store.save(report)
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

@@ -59,6 +59,7 @@ where = ["backend/src"]
 pythonpath = ["backend/src"]
 testpaths = ["backend/tests"]
 asyncio_mode = "auto"
+addopts = "-p no:langsmith"
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]

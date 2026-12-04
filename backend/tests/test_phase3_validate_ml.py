@@ -129,3 +129,70 @@ def test_validate_select_api_endpoint():
     assert body["selection_mode"] == "sklearn_logistic"
     assert body["selected_tests"]
     assert body["baseline_comparison"]["ml_active"] is True
+
+
+def test_persisted_validation_history_and_junit_dir_feed_ml_selector(tmp_path):
+    from incident_agent.models import (
+        Incident,
+        ProposedFix,
+        Report,
+        RootCause,
+        Severity,
+        TestCaseResult,
+        ValidationReport,
+    )
+    from incident_agent.validate import append_validation_history, load_persisted_test_history
+
+    junit_dir = tmp_path / "junit"
+    junit_dir.mkdir()
+    junit_xml = junit_dir / "ci.xml"
+    lines = ['<?xml version="1.0" encoding="utf-8"?><testsuite tests="10">']
+    for i in range(10):
+        fail_block = "<failure>err</failure>" if i % 3 == 0 else ""
+        lines.append(
+            f'<testcase classname="backend.tests.test_collectors" name="test_{i}" time="0.2">{fail_block}</testcase>'
+        )
+    lines.append("</testsuite>")
+    junit_xml.write_text("\n".join(lines), encoding="utf-8")
+
+    history_file = tmp_path / "validation_history.json"
+    report = Report(
+        incident=Incident(title="Orders 503", service="orders", severity=Severity.HIGH),
+        root_cause=RootCause(summary="Orders regression"),
+    )
+    vr = ValidationReport(
+        report_id=report.id,
+        proposed_fix=ProposedFix(
+            target_service="orders",
+            title="Rollback orders",
+            summary="Rollback",
+            changed_files=["services/orders/config.yaml"],
+        ),
+        affected_services=["orders"],
+        selection=TestSelectionService(historical_records=[]).select_tests(
+            TestSelectionRequest(affected_services=["orders"], max_tests=2)
+        ),
+        test_results=[
+            TestCaseResult(test_id="backend/tests/test_collectors.py", runner="pytest", status="failed", duration_ms=320.0),
+            TestCaseResult(test_id="backend/tests/test_agent.py", runner="pytest", status="passed", duration_ms=190.0),
+        ],
+        status="fail",
+        passed_count=1,
+        failed_count=1,
+    )
+    append_validation_history(history_file, report, vr)
+
+    combined = load_persisted_test_history(history_path=history_file, junit_dir=junit_dir)
+    assert len(combined) == 12
+
+    service = TestSelectionService(historical_records=combined, min_training_samples=12)
+    sel = service.select_tests(
+        TestSelectionRequest(
+            changed_files=["services/orders/config.yaml"],
+            affected_services=["orders"],
+            max_tests=3,
+        )
+    )
+    assert sel.selection_mode == "sklearn_logistic"
+    selected_ids = [t.test_id for t in sel.selected_tests]
+    assert "backend/tests/test_collectors.py" in selected_ids

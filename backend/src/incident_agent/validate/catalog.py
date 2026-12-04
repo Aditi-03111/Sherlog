@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 
-from ..models import CandidateTest, TestHistoryRecord
+from pydantic import TypeAdapter
+
+from ..models import CandidateTest, Report, TestHistoryRecord, ValidationReport
+
+_HISTORY_LOCK = Lock()
+_HISTORY_ADAPTER = TypeAdapter(list[TestHistoryRecord])
 
 
 def default_test_catalog() -> list[CandidateTest]:
@@ -202,3 +209,79 @@ def parse_junit_history(
             )
         )
     return records
+
+
+def load_persisted_test_history(
+    history_path: Optional[str | Path] = None,
+    junit_dir: Optional[str | Path] = None,
+) -> list[TestHistoryRecord]:
+    """Load real persisted validation history JSON and optional JUnit XML files."""
+    records: list[TestHistoryRecord] = []
+    if history_path:
+        hpath = Path(history_path)
+        if hpath.is_file():
+            try:
+                raw = hpath.read_text(encoding="utf-8")
+                if raw.strip():
+                    records.extend(_HISTORY_ADAPTER.validate_json(raw))
+            except (OSError, ValueError):
+                pass
+    if junit_dir:
+        jdir = Path(junit_dir)
+        if jdir.is_dir():
+            for xml_file in sorted(jdir.glob("*.xml")):
+                try:
+                    records.extend(parse_junit_history(xml_file))
+                except (ET.ParseError, OSError, ValueError):
+                    continue
+    return records
+
+
+def append_validation_history(
+    history_path: str | Path,
+    report: Report,
+    validation: ValidationReport,
+    *,
+    max_records: int = 500,
+) -> list[TestHistoryRecord]:
+    """Append real validation test results into persistent JSON training history."""
+    hpath = Path(history_path)
+    now = datetime.now(timezone.utc)
+    commit_sha: Optional[str] = None
+    if report.change_attribution and report.change_attribution.suspected_change_id:
+        for chg in report.change_attribution.changes:
+            if chg.change_id == report.change_attribution.suspected_change_id:
+                commit_sha = chg.commit_sha
+                break
+
+    new_records: list[TestHistoryRecord] = []
+    for res in validation.test_results:
+        status_map = {
+            "passed": "passed",
+            "failed": "failed",
+            "error": "error",
+            "timeout": "error",
+            "skipped": "skipped",
+        }
+        outcome = status_map.get(res.status)
+        if outcome is None:
+            continue
+        new_records.append(
+            TestHistoryRecord(
+                test_id=res.test_id,
+                commit_sha=commit_sha,
+                changed_files=list(validation.proposed_fix.changed_files),
+                affected_services=list(validation.affected_services),
+                outcome=outcome,  # type: ignore[arg-type]
+                duration_ms=res.duration_ms,
+                timestamp=now,
+            )
+        )
+
+    with _HISTORY_LOCK:
+        existing = load_persisted_test_history(history_path=hpath)
+        merged = [*existing, *new_records][-max_records:]
+        hpath.parent.mkdir(parents=True, exist_ok=True)
+        payload = [r.model_dump(mode="json") for r in merged]
+        hpath.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return merged

@@ -30,7 +30,7 @@ from ..models import (
 )
 from ..security import collect_runtime_secrets, redact_secrets
 from ..store import get_store
-from .correlation import correlate_changes
+from .correlation import correlate_changes, load_configured_service_dependencies
 from .memory import find_similar_incidents
 from .planner import make_plan
 from .state import AgentState
@@ -150,11 +150,16 @@ def correlate_node(state: AgentState, settings: Settings) -> AgentState:
     timeline = list(state.get("timeline", []))
 
     trace_summary = extract_trace_summary(evidence, statuses)
+    configured_edges = load_configured_service_dependencies(
+        settings.service_dependencies_json,
+        settings.topology_file,
+    )
     attribution = correlate_changes(
         incident,
         evidence,
         collector_statuses=statuses,
         trace_summary=trace_summary,
+        extra_edges=configured_edges,
     )
     timeline.append(f"→ correlation: {attribution.summary}")
     if trace_summary.total_traces:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from collections import deque
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterable, Optional
 
 from ..collectors.jaeger import extract_trace_summary
@@ -166,18 +168,63 @@ def _collect_telemetry_support(
     return list(dict.fromkeys(support))
 
 
+def _parse_edges_payload(raw: object) -> list[tuple[str, str]]:
+    edges: list[tuple[str, str]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                edges.append((str(item[0]), str(item[1])))
+            elif isinstance(item, str) and "->" in item:
+                a, b = item.split("->", 1)
+                edges.append((a, b))
+    elif isinstance(raw, dict):
+        # Accept {"dependencies": ...} wrapper or adjacency {"caller": ["callee", ...]}
+        if "dependencies" in raw and isinstance(raw["dependencies"], (list, dict)):
+            return _parse_edges_payload(raw["dependencies"])
+        for caller, callees in raw.items():
+            if isinstance(callees, list):
+                for callee in callees:
+                    edges.append((str(caller), str(callee)))
+            elif isinstance(callees, str):
+                edges.append((str(caller), callees))
+    return edges
+
+
+def load_configured_service_dependencies(
+    service_dependencies_json: Optional[str] = None,
+    topology_file: Optional[str] = None,
+) -> list[tuple[str, str]]:
+    """Load extra service dependency edges from config JSON or a topology file."""
+    edges: list[tuple[str, str]] = []
+    if topology_file:
+        path = Path(topology_file)
+        if path.is_file():
+            try:
+                edges.extend(_parse_edges_payload(json.loads(path.read_text(encoding="utf-8"))))
+            except (OSError, ValueError):
+                pass
+    if service_dependencies_json:
+        try:
+            edges.extend(_parse_edges_payload(json.loads(service_dependencies_json)))
+        except ValueError:
+            # Also allow comma-separated "a->b,b->c" shorthand.
+            edges.extend(_parse_edges_payload([p.strip() for p in service_dependencies_json.split(",")]))
+    return edges
+
+
 def correlate_changes(
     incident: Incident,
     evidence: list[Evidence],
     collector_statuses: list[CollectorOutcome] | None = None,
     trace_summary: Optional[TraceSummary] = None,
+    extra_edges: Iterable[tuple[str, str]] = (),
 ) -> ChangeAttributionReport:
     """Evaluate commits, deployments, and K8s rollouts against onset time and dependencies."""
     collector_statuses = collector_statuses or []
     if trace_summary is None:
         trace_summary = extract_trace_summary(evidence, collector_statuses)
 
-    custom_edges: list[tuple[str, str]] = []
+    custom_edges: list[tuple[str, str]] = list(extra_edges)
     raw_deps = (incident.labels or {}).get("dependencies", "")
     if raw_deps:
         for pair in raw_deps.split(","):

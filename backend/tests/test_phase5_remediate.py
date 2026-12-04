@@ -150,3 +150,20 @@ def test_approved_allowlisted_remediation_executes_in_isolated_demo_with_audit(s
     assert demo_target.get_service_state("api")["SQLALCHEMY_POOL_SIZE"] == 20
     events = [a.event for a in executed.audit_records]
     assert events == ["plan_generated", "dry_run_previewed", "approved", "executed"]
+
+
+def test_isolated_demo_target_persists_state_when_path_configured(tmp_path, sample_incident):
+    from incident_agent.agent import run_investigation
+    from incident_agent.config import Settings
+    from incident_agent.remediate import get_demo_target
+
+    state_file = tmp_path / "demo_state.json"
+    report = run_investigation(sample_incident, Settings(mock_mode=True, llm_provider="mock"), use_langgraph=False)
+    target1 = get_demo_target(state_file)
+    preview_dry_run(report, actor="alice")
+    record_remediation_decision(report, RemediationDecisionRequest(approved=True, approver="alice"))
+    execute_remediation(report, RemediationExecuteRequest(actor="alice"), demo_target=target1)
+
+    reloaded = IsolatedDemoTarget(state_path=state_file)
+    assert reloaded.get_service_state("api")["healthy"] is True
+    assert reloaded.get_service_state("api")["SQLALCHEMY_POOL_SIZE"] == 20

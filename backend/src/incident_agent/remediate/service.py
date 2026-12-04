@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
 from threading import Lock
 from typing import Any, Optional
 
@@ -43,9 +45,29 @@ class RemediationGateError(RuntimeError):
 class IsolatedDemoTarget:
     """Thread-safe isolated demo-environment state target (zero production mutation)."""
 
-    def __init__(self) -> None:
+    def __init__(self, state_path: Optional[str | Path] = None) -> None:
         self._lock = Lock()
+        self._state_path = Path(state_path) if state_path else None
         self._services: dict[str, dict[str, Any]] = {}
+        self._load_state()
+
+    def _load_state(self) -> None:
+        if self._state_path is None or not self._state_path.is_file():
+            return
+        try:
+            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self._services = {
+                    str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)
+                }
+        except (OSError, ValueError):
+            pass
+
+    def _save_state_locked(self) -> None:
+        if self._state_path is None:
+            return
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        self._state_path.write_text(json.dumps(self._services, indent=2), encoding="utf-8")
 
     def get_service_state(self, service: str) -> dict[str, Any]:
         with self._lock:
@@ -105,14 +127,25 @@ class IsolatedDemoTarget:
                     "SQLALCHEMY_POOL_SIZE", 20
                 )
                 state["healthy"] = True
+            self._save_state_locked()
             return {"before": before, "after": deepcopy(state)}
 
 
 _demo_target = IsolatedDemoTarget()
+_demo_targets_by_path: dict[str, IsolatedDemoTarget] = {}
+_demo_registry_lock = Lock()
 
 
-def get_demo_target() -> IsolatedDemoTarget:
-    return _demo_target
+def get_demo_target(state_path: Optional[str | Path] = None) -> IsolatedDemoTarget:
+    if not state_path:
+        return _demo_target
+    key = str(Path(state_path).resolve())
+    with _demo_registry_lock:
+        target = _demo_targets_by_path.get(key)
+        if target is None:
+            target = IsolatedDemoTarget(state_path=key)
+            _demo_targets_by_path[key] = target
+        return target
 
 
 def _validation_banner(report: Report) -> tuple[str, Optional[str]]:
