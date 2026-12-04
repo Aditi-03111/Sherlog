@@ -7,7 +7,7 @@
 <meta name="description" content="AEGIS (Veronica Protocol) — Evidence-grounded root-cause intelligence, ML test validation, and human-controlled remediation for cloud-native systems.">
 <script>
   try {
-    const t = localStorage.getItem("aegis-theme") || localStorage.getItem("sherlog-theme");
+    const t = localStorage.getItem("aegis-theme");
     if (t && t !== "phosphor") document.documentElement.dataset.t = t;
   } catch (_) {}
 </script>
@@ -129,7 +129,7 @@ footer pre{font:10px/1.15 var(--mono);color:var(--ac)}
  <div>
   <div class="badge" id="status-badge">AGENT ONLINE — CHECKING MODE</div>
   <h1>Evidence-grounded <em>root cause.</em></h1>
-  <p class="sub">AEGIS (evolved from Sherlog by Team Veronica Protocol for CODERED '26) investigates metrics, logs, OTel/Jaeger traces, Kubernetes rollouts &amp; commits, validates fixes with ML-selected regression tests, and gates remediation behind SRE approval.</p>
+  <p class="sub">AEGIS (Team Veronica Protocol · CODERED '26) investigates metrics, logs, OTel/Jaeger traces, Kubernetes rollouts &amp; commits, validates fixes with ML-selected regression tests, and gates remediation behind SRE approval.</p>
   <div class="btns">
     <button type="button" class="cmd" data-copy="aegis &quot;Production API latency increased to 8 seconds&quot; --service api --severity critical">$ aegis "API latency" <i>COPY</i></button>
     <a class="out" href="/ui">[ launch workbench ]</a>
@@ -229,12 +229,12 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 /* themes (synced across / and /ui) */
 const syncThemeButtons=t=>$$('#th button').forEach(x=>x.classList.toggle('on',x.dataset.t===t));
-const initialTheme=localStorage.getItem('aegis-theme')||localStorage.getItem('sherlog-theme')||'phosphor';
+const initialTheme=localStorage.getItem('aegis-theme')||'phosphor';
 syncThemeButtons(initialTheme);
 $$('#th button').forEach(b=>b.onclick=()=>{
  const t=b.dataset.t;
  syncThemeButtons(t);
- try{localStorage.setItem('aegis-theme',t);localStorage.setItem('sherlog-theme',t)}catch(_){}
+ try{localStorage.setItem('aegis-theme',t)}catch(_){}
  t==='phosphor'?document.documentElement.removeAttribute('data-t'):document.documentElement.dataset.t=t;
  drawShip();
 });

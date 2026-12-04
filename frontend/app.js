@@ -107,7 +107,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Synchronized CRT Theme Switcher (matches home.html 6 themes via sherlog-theme)
+  // Synchronized CRT Theme Switcher (matches home.html 6 themes via aegis-theme)
   // -------------------------------------------------------------------------
   function initThemeToggle() {
     const meta = document.querySelector('meta[name="color-scheme"]');
@@ -118,7 +118,7 @@
 
     const currentTheme = () => {
       try {
-        return localStorage.getItem("aegis-theme") || localStorage.getItem("sherlog-theme") || "phosphor";
+        return localStorage.getItem("aegis-theme") || "phosphor";
       } catch (_) {
         return document.documentElement.dataset.t || "phosphor";
       }
@@ -153,7 +153,6 @@
 
       try {
         localStorage.setItem("aegis-theme", next);
-        localStorage.setItem("sherlog-theme", next);
       } catch (_) {}
     };
 
@@ -169,7 +168,7 @@
     }
 
     window.addEventListener("storage", (e) => {
-      if (e.key === "aegis-theme" || e.key === "sherlog-theme") {
+      if (e.key === "aegis-theme") {
         applyTheme(e.newValue || "phosphor");
       }
     });

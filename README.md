@@ -4,14 +4,14 @@
 > **Team:** Veronica Protocol · **Event:** CODERED '26 – Track 01 – PS 02  
 > **Primary Direction:** Root-Cause Localization · **Differentiator:** Change-Aware Investigation
 
-*(Evolved from `Sherlog` — preserving all core telemetry collectors, persistence layers, and CRT terminal styling while adding distributed tracing, temporal change attribution, ML-based fix validation, and human-controlled remediation.)*
+*(Preserving all core telemetry collectors, persistence layers, and CRT terminal styling alongside distributed tracing, temporal change attribution, ML-based fix validation, and human-controlled remediation.)*
 
 ---
 
 ## Integrated Architecture (Three Modules)
 
 ```text
-  Incident Intake (CLI: aegis/sherlog | FastAPI | AEGIS Workbench /ui)
+  Incident Intake (CLI: aegis | FastAPI | AEGIS Workbench /ui)
                                  │
                                  ▼
   ┌─────────────────────────────────────────────────────────────────────┐

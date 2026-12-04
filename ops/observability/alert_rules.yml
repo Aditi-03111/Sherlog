@@ -1,5 +1,5 @@
 groups:
-  - name: sherlog_slo
+  - name: aegis_slo
     rules:
       - alert: HighServiceLatency
         expr: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[1m])) by (le, service, namespace)) > 1.0

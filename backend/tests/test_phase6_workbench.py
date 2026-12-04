@@ -40,6 +40,15 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             page = browser.new_page()
+            # Keep Playwright test hermetic against external font CDN hiccups without silencing local errors.
+            page.route(
+                "https://fonts.googleapis.com/**",
+                lambda route: route.fulfill(status=200, content_type="text/css", body=""),
+            )
+            page.route(
+                "https://fonts.gstatic.com/**",
+                lambda route: route.fulfill(status=200, content_type="font/woff2", body=b""),
+            )
             page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
             page.on(
                 "console",
@@ -48,12 +57,16 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
                 else None,
             )
 
-            # Verify landing page
-            page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
+            # Verify landing page and wait for its live /health badge fetch before navigating
+            page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
             assert "AEGIS" in page.title()
+            page.wait_for_function(
+                "() => !document.querySelector('#status-badge').textContent.includes('CHECKING')",
+                timeout=10000,
+            )
 
             # Verify Workbench (/ui)
-            page.goto(f"http://127.0.0.1:{port}/ui", wait_until="domcontentloaded")
+            page.goto(f"http://127.0.0.1:{port}/ui", wait_until="load")
             page.wait_for_selector("#investigate-form")
 
             # Click preset & submit investigation
