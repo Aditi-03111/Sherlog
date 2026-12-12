@@ -74,8 +74,12 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
             page.click("#investigate-submit")
             page.wait_for_selector("#report-view:not([hidden])", timeout=15000)
 
-            # Verify Aegis Investigate panels
+            # Verify Aegis Investigate panels (facts, affected services, contradictory, claims, demo badge)
             assert page.is_visible("#workbench-investigate")
+            assert page.is_visible("#report-demo-badge")
+            assert page.is_visible("#affected-services-wrap")
+            assert page.is_visible("#contradictory-wrap")
+            assert page.is_visible("#claim-mappings-wrap")
             assert page.is_visible("#change-attribution-panel")
             assert page.is_visible("#trace-summary-panel")
             assert "Rollback" in page.text_content("#rca-action-badge").capitalize() or "ROLLBACK" in page.text_content("#rca-action-badge")
@@ -111,6 +115,12 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
                 "() => document.querySelector('#remediate-exec-outcome').textContent.includes('executed')",
                 timeout=10000,
             )
+
+            # Verify stored report can be reopened after reload
+            page.reload(wait_until="load")
+            page.wait_for_selector("#history-list .history-item", timeout=10000)
+            page.click("#history-list .history-item")
+            page.wait_for_selector("#report-view:not([hidden])", timeout=10000)
             browser.close()
     finally:
         server.should_exit = True

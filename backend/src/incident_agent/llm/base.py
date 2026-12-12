@@ -82,6 +82,7 @@ class LLMProvider(ABC):
                 valid_evidence_ids=valid_ids,
                 evidence=evidence,
                 collector_statuses=collector_statuses,
+                incident_id=incident.id,
             )
             if root.summary and root.summary != "Undetermined root cause":
                 if evidence and not root.evidence_refs:

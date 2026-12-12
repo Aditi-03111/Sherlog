@@ -62,11 +62,21 @@ def generate_proposed_fix(report: Report) -> ProposedFix:
             "+active_change: previous_known_good",
         ]
         if suspected.config_changes:
-            for item in suspected.config_changes[:4]:
+            for item in suspected.config_changes[:6]:
+                if "SQLALCHEMY_POOL_SIZE" in item and "= 10" in item:
+                    before_cfg["SQLALCHEMY_POOL_SIZE"] = 10
+                    after_cfg["SQLALCHEMY_POOL_SIZE"] = 100
+                    diff_lines.extend(["-SQLALCHEMY_POOL_SIZE = 10", "+SQLALCHEMY_POOL_SIZE = 100"])
+                    break
                 if "SQLALCHEMY_POOL_SIZE" in item and "5" in item:
                     before_cfg["SQLALCHEMY_POOL_SIZE"] = 5
                     after_cfg["SQLALCHEMY_POOL_SIZE"] = 20
                     diff_lines.extend(["-SQLALCHEMY_POOL_SIZE = 5", "+SQLALCHEMY_POOL_SIZE = 20"])
+                    break
+                if "DB_POOL_SIZE" in item and "= 10" in item:
+                    before_cfg["DB_POOL_SIZE"] = 10
+                    after_cfg["DB_POOL_SIZE"] = 100
+                    diff_lines.extend(["-DB_POOL_SIZE = 10", "+DB_POOL_SIZE = 100"])
                     break
         return ProposedFix(
             action_type=RemediationType.ROLLBACK,

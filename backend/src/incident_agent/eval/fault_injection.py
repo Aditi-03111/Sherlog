@@ -56,6 +56,8 @@ class FaultScenario:
     ground_truth_blamed_change: bool = True
     expect_abstention: bool = False
     expected_relevant_tests: tuple[str, ...] = ()
+    extra_changes: tuple[dict[str, Any], ...] = ()
+    is_demo: bool = False
 
 
 def _build_scenarios() -> dict[str, FaultScenario]:
@@ -301,6 +303,99 @@ def _build_scenarios() -> dict[str, FaultScenario]:
                 "backend/tests/test_api.py",
                 "backend/tests/test_fault_injection.py",
             ),
+        ),
+        "payment-pool-exhaustion": FaultScenario(
+            name="payment-pool-exhaustion",
+            title="[DEMO DATA] E-commerce payment service DB pool exhaustion under high traffic",
+            description=(
+                "DEMO DATA: High-traffic payment failures caused by reducing DB pool size "
+                "from 100 to 10; includes an unrelated frontend deploy to verify selectivity."
+            ),
+            severity=Severity.CRITICAL,
+            service="payment-service",
+            namespace="payments",
+            expected_actions=(RemediationType.ROLLBACK,),
+            prometheus_values={
+                "latency_p99_seconds": "6.8",
+                "error_rate_5xx": "0.34",
+                "cpu_usage": "0.45",
+                "memory_working_set_mb": "512.0",
+            },
+            alerts=[
+                {
+                    "labels": {
+                        "alertname": "PaymentPoolExhaustion",
+                        "severity": "critical",
+                        "service": "payment-service",
+                        "namespace": "payments",
+                    },
+                    "annotations": {
+                        "summary": "[DEMO DATA] payment-service p99 latency 6.8s and 34% 5xx during peak checkout",
+                    },
+                    "status": {"state": "active"},
+                    "startsAt": now_iso,
+                }
+            ],
+            loki_lines=[
+                "[DEMO DATA] ERROR payment-service psycopg2.OperationalError: QueuePool limit of size 10 overflow 0 reached",
+                "[DEMO DATA] ERROR payment-service downstream checkout timeout waiting for Postgres connection",
+            ],
+            k8s_pods=[
+                {
+                    "metadata": {
+                        "name": "payment-service-7c9f",
+                        "namespace": "payments",
+                        "labels": {"app": "payment-service"},
+                    },
+                    "status": {
+                        "phase": "Running",
+                        "containerStatuses": [
+                            {
+                                "name": "payment-service",
+                                "image": "ghcr.io/aegis-demo/payment-service:v4.1.8",
+                                "ready": True,
+                                "started": True,
+                                "restartCount": 0,
+                                "state": {"running": {"startedAt": "2026-12-02T01:30:00Z"}},
+                                "lastState": {},
+                            }
+                        ],
+                    },
+                }
+            ],
+            k8s_pod_logs={},
+            k8s_events=[],
+            github_commit_msg="payment-service: reduce DB_POOL_SIZE from 100 to 10",
+            github_affected_service="payment-service",
+            github_changed_file="services/payment-service/config.py",
+            github_patch=(
+                "@@ -1,4 +1,4 @@\n"
+                "-DB_POOL_SIZE = 100\n"
+                "+DB_POOL_SIZE = 10\n"
+                "-SQLALCHEMY_POOL_SIZE = 100\n"
+                "+SQLALCHEMY_POOL_SIZE = 10\n"
+            ),
+            deploy_offset_minutes=-7.0,
+            extra_changes=(
+                {
+                    "sha": "f9e8d7c6b5a4",
+                    "deployment_id": 419,
+                    "message": "frontend: adjust marketing banner spacing",
+                    "service": "frontend",
+                    "changed_file": "frontend/banner.css",
+                    "patch": "@@ -1,2 +1,2 @@\n-.banner{margin:12px}\n+.banner{margin:16px}\n",
+                    "deploy_offset_minutes": -3.0,
+                },
+            ),
+            jenkins_jobs=[{"name": "payments-ci", "lastBuild": {"number": 418, "result": "SUCCESS"}}],
+            ground_truth_keywords=("deployment", "regression", "pool", "10"),
+            ground_truth_blamed_change=True,
+            expected_relevant_tests=(
+                "backend/tests/test_store.py",
+                "backend/tests/test_api.py",
+                "backend/tests/test_fault_injection.py",
+            ),
+            is_demo=True,
         ),
         "faulty-deployment": FaultScenario(
             name="faulty-deployment",
@@ -704,58 +799,130 @@ class FaultTelemetryServer:
                     return
 
                 if path.startswith("/github/repos/") and path.endswith("/commits"):
-                    self._send_json(
-                        200,
-                        [
+                    commits_payload = [
+                        {
+                            "sha": "a1b2c3d4e5f6",
+                            "commit": {
+                                "message": scenario.github_commit_msg,
+                                "author": {"date": commit_created_ts},
+                                "committer": {"date": commit_created_ts},
+                            },
+                        }
+                    ]
+                    for extra in scenario.extra_changes:
+                        e_deploy = now_dt + timedelta(minutes=float(extra.get("deploy_offset_minutes", -3.0)))
+                        e_created = (e_deploy - timedelta(minutes=8)).isoformat()
+                        commits_payload.append(
                             {
-                                "sha": "a1b2c3d4e5f6",
+                                "sha": str(extra["sha"]),
                                 "commit": {
-                                    "message": scenario.github_commit_msg,
-                                    "author": {"date": commit_created_ts},
-                                    "committer": {"date": commit_created_ts},
+                                    "message": str(extra["message"]),
+                                    "author": {"date": e_created},
+                                    "committer": {"date": e_created},
                                 },
                             }
-                        ],
-                    )
+                        )
+                    self._send_json(200, commits_payload)
                     return
 
                 if path.startswith("/github/repos/") and "/commits/" in path and path.endswith("/pulls"):
-                    self._send_json(
-                        200,
-                        [{"number": 412, "merged_at": commit_merged_ts}],
+                    matched_extra = next(
+                        (e for e in scenario.extra_changes if str(e["sha"]) in path),
+                        None,
                     )
+                    if matched_extra:
+                        e_deploy = now_dt + timedelta(
+                            minutes=float(matched_extra.get("deploy_offset_minutes", -3.0))
+                        )
+                        self._send_json(
+                            200,
+                            [
+                                {
+                                    "number": int(matched_extra.get("deployment_id", 419)),
+                                    "merged_at": (e_deploy - timedelta(minutes=2)).isoformat(),
+                                }
+                            ],
+                        )
+                    else:
+                        self._send_json(
+                            200,
+                            [{"number": 412, "merged_at": commit_merged_ts}],
+                        )
                     return
 
                 if path.startswith("/github/repos/") and "/commits/" in path:
-                    self._send_json(
-                        200,
-                        {
-                            "sha": "a1b2c3d4e5f6",
-                            "files": [{"filename": changed_file, "patch": patch}],
-                        },
+                    matched_extra = next(
+                        (e for e in scenario.extra_changes if str(e["sha"]) in path),
+                        None,
                     )
+                    if matched_extra:
+                        self._send_json(
+                            200,
+                            {
+                                "sha": str(matched_extra["sha"]),
+                                "files": [
+                                    {
+                                        "filename": str(matched_extra["changed_file"]),
+                                        "patch": str(matched_extra.get("patch") or ""),
+                                    }
+                                ],
+                            },
+                        )
+                    else:
+                        self._send_json(
+                            200,
+                            {
+                                "sha": "a1b2c3d4e5f6",
+                                "files": [{"filename": changed_file, "patch": patch}],
+                            },
+                        )
                     return
 
                 if path.startswith("/github/repos/") and path.endswith("/deployments"):
-                    self._send_json(
-                        200,
-                        [
+                    deployments_payload = [
+                        {
+                            "id": 412,
+                            "sha": "a1b2c3d4e5f6",
+                            "environment": scenario.namespace,
+                            "created_at": deployed_ts,
+                            "payload": {"service": affected_svc},
+                        }
+                    ]
+                    for extra in scenario.extra_changes:
+                        e_deploy = (
+                            now_dt + timedelta(minutes=float(extra.get("deploy_offset_minutes", -3.0)))
+                        ).isoformat()
+                        deployments_payload.append(
                             {
-                                "id": 412,
-                                "sha": "a1b2c3d4e5f6",
+                                "id": int(extra.get("deployment_id", 419)),
+                                "sha": str(extra["sha"]),
                                 "environment": scenario.namespace,
-                                "created_at": deployed_ts,
-                                "payload": {"service": affected_svc},
+                                "created_at": e_deploy,
+                                "payload": {"service": str(extra["service"])},
                             }
-                        ],
-                    )
+                        )
+                    self._send_json(200, deployments_payload)
                     return
 
                 if path.startswith("/github/repos/") and "/deployments/" in path and path.endswith("/statuses"):
-                    self._send_json(
-                        200,
-                        [{"state": "success", "created_at": deployed_ts}],
+                    matched_extra = next(
+                        (
+                            e
+                            for e in scenario.extra_changes
+                            if f"/deployments/{e.get('deployment_id', 419)}/" in path
+                        ),
+                        None,
                     )
+                    if matched_extra:
+                        e_deploy = (
+                            now_dt + timedelta(minutes=float(matched_extra.get("deploy_offset_minutes", -3.0)))
+                        ).isoformat()
+                        self._send_json(200, [{"state": "success", "created_at": e_deploy}])
+                    else:
+                        self._send_json(
+                            200,
+                            [{"state": "success", "created_at": deployed_ts}],
+                        )
                     return
 
                 if path == f"/api/v1/namespaces/{scenario.namespace}/pods":
@@ -929,6 +1096,7 @@ def evaluate_scenario(
             severity=scenario.severity,
             service=scenario.service,
             namespace=scenario.namespace,
+            labels={"demo": "true", "scenario": scenario.name} if scenario.is_demo else {},
         )
 
         if scenario.simulate_llm_error:

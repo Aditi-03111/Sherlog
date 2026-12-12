@@ -368,6 +368,7 @@ def run_investigation(
     return Report(
         incident=incident,
         mode="mock" if settings.mock_mode else "live",
+        is_demo=settings.mock_mode or (incident.labels or {}).get("demo") == "true",
         evidence=state.get("evidence", []),
         collector_statuses=state.get("collector_statuses", []),
         root_cause=state["root_cause"],

@@ -1,15 +1,15 @@
 # Reproducible Evaluation — AEGIS vs. Naive Single-Prompt Baseline
 
-**Date:** 2026-12-03  
+**Date:** 2026-12-13
 **Command:** `PYTHONPATH=backend/src python -m incident_agent.eval.fault_injection --benchmark --provider mock --json`
 
 ---
 
 ## 1. Benchmark Scope & Honest Methodology Notes
 
-All 10 required cloud-native fault scenarios execute against `FaultTelemetryServer` with `MOCK_MODE=false` across live HTTP/SDK collectors (Prometheus, Alertmanager, Loki, Jaeger, Kubernetes, GitHub, Jenkins).
+All 10 required cloud-native fault scenarios run with `MOCK_MODE=false` against `FaultTelemetryServer`. Configured collectors use their live HTTP/SDK paths (Prometheus, Alertmanager, Loki, Jaeger, Kubernetes, GitHub, Jenkins); the missing-log and missing-trace scenarios deliberately leave Loki or Jaeger unconfigured.
 
-- **Reasoning Mode for Observed Run:** Because the shell `GEMINI_API_KEY` returned `403 PERMISSION_DENIED` (`reported as leaked`) during live API verification, the benchmark comparison below was executed in reproducible offline reasoning mode (`--provider mock`, `0` Gemini tokens / `\$0.00` cost recorded) for both AEGIS and the Naive Single-Prompt stand-in. Gemini timeout, rate-limit (429), retry, usage-metadata extraction, and `google-genai 0.3.x` `$ref` schema fallback are separately verified in unit and fault-injection tests.
+- **Important qualification:** The telemetry was collected live from the local fault-injection server, but the root-cause reasoning comparison below used the offline `MockProvider` (`--provider mock`) after live Gemini verification returned `403 PERMISSION_DENIED`. Therefore, these accuracy and citation figures measure the reproducible mock-reasoning path, not live Gemini performance. The run used 0 Gemini tokens / `\$0.00`. Gemini timeout, rate-limit (429), retry, usage-metadata extraction, and `google-genai 0.3.x` `$ref` schema fallback are separately verified in unit and fault-injection tests.
 - **No Fabricated Numbers:** Every value below comes directly from running the reproducible `--benchmark` command above and `TestSelectionService.evaluate_against_baseline(...)`, including scenarios where Naive baseline achieved higher test-selection recall (`1.0` via running all 10 backend tests) at the expense of precision (`0.22`) and execution duration (`40,950 ms`).
 
 ---
@@ -27,7 +27,7 @@ All 10 required cloud-native fault scenarios execute against `FaultTelemetryServ
 | **Avg Test-Selection Precision** | **0.5167** | 0.2200 |
 | **Avg Test-Selection Recall** | 0.4333 *(top-3 pruned)* | **1.0000** *(full suite)* |
 | **Avg Estimated Test Execution Time** | **28,475 ms** | 40,950 ms |
-| **Avg Diagnosis Time (incl. K8s/HTTP)** | 10,945.4 ms *(incl. K8s/HTTP collectors & retry backoff)* | 0 ms *(in-process raw JSON)* |
+| **Avg Diagnosis Time (incl. K8s/HTTP)** | **4,420.8 ms** *(observed local run; timing varies)* | 0 ms *(in-process raw JSON)* |
 | **Token Usage / Estimated Cost** | 0 / \$0.00 *(offline `--provider mock`)* | 0 / \$0.00 *(offline `--provider mock`)* |
 
 ---

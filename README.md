@@ -85,6 +85,23 @@ aegis "Production API latency increased to 8 seconds" --service api --severity c
 aegis --serve
 ```
 
+### Docker Compose Demo Modes
+
+Docker Compose defaults to **live mode** (`MOCK_MODE=false`): configured integrations are used, and missing or failing sources are reported as `unconfigured` or `error` rather than replaced with synthetic evidence. Configure the integrations you want to demonstrate in `.env`.
+
+```bash
+# Live mode (default, unless MOCK_MODE is set in your environment or .env)
+docker compose up --build
+
+# Predictable offline mode with synthetic evidence (Bash)
+MOCK_MODE=true docker compose up --build
+
+# Force live mode even if .env sets MOCK_MODE=true (Bash)
+MOCK_MODE=false docker compose up --build
+```
+
+In PowerShell, set `$env:MOCK_MODE = "true"` or `"false"` before `docker compose up --build`. Verify the active mode at `http://localhost:8000/health`: `mock_mode` must be `true` for mock mode and `false` for live mode. In live mode, check the investigation's collector statuses to confirm configured sources returned live data and unavailable ones are clearly identified.
+
 ### Testing & Linting
 
 ```bash

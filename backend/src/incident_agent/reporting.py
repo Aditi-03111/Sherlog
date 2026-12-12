@@ -20,6 +20,8 @@ def report_to_markdown(report: Report) -> str:
     lines.append(f"- **Report ID:** `{report.id}`")
     lines.append(f"- **Generated:** {report.generated_at.isoformat()}")
     lines.append(f"- **Mode:** {report.mode}")
+    if report.is_demo:
+        lines.append("- **Data Provenance:** DEMO / SYNTHETIC TELEMETRY")
     if report.duration_ms is not None:
         lines.append(f"- **Duration:** {report.duration_ms} ms")
     lines.append(f"- **Severity:** {incident.severity.value}")
@@ -55,6 +57,10 @@ def report_to_markdown(report: Report) -> str:
     lines.append(f"**{rc.summary}**")
     lines.append("")
     lines.append(f"- **Confidence:** {report.confidence_pct()}%")
+    if rc.affected_services:
+        lines.append(
+            f"- **Affected services:** {', '.join(f'`{s}`' for s in rc.affected_services)}"
+        )
     if rc.evidence_refs:
         refs = ", ".join(f"`{ref}`" for ref in rc.evidence_refs)
         lines.append(f"- **Evidence cited:** {refs}")
@@ -102,6 +108,13 @@ def report_to_markdown(report: Report) -> str:
             lines.append(
                 f"- `{fact.evidence_id}` [{fact.source}{svc} @ {fact.timestamp.isoformat()}]: {fact.statement}"
             )
+        lines.append("")
+
+    if rc.contradictory_evidence:
+        lines.append("### Contradictory / Non-Supporting Evidence")
+        lines.append("")
+        for item in rc.contradictory_evidence:
+            lines.append(f"- {item}")
         lines.append("")
 
     if rc.alternative_hypotheses:

@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any, Literal, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def _utcnow() -> datetime:
@@ -101,6 +101,7 @@ class Evidence(BaseModel):
     """A single finding produced by a collector."""
 
     id: str = Field(default_factory=lambda: _new_id("ev"))
+    incident_id: Optional[str] = None  # investigation ID this evidence belongs to
     fingerprint: Optional[str] = None  # stable deterministic hash of finding content
     source: str                       # collector name, e.g. "prometheus"
     kind: EvidenceKind = EvidenceKind.OTHER
@@ -543,9 +544,12 @@ class RootCause(BaseModel):
 
     summary: str
     confidence: float = Field(ge=0.0, le=1.0, default=0.0)
+    affected_services: list[str] = Field(default_factory=list)
     contributing_factors: list[str] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
     unverified_refs: list[str] = Field(default_factory=list)
+    contradictory_evidence: list[str] = Field(default_factory=list)
+    contradictory_evidence_refs: list[str] = Field(default_factory=list)
     observed_facts: list[ObservedFact] = Field(default_factory=list)
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     alternative_hypotheses: list[Hypothesis] = Field(default_factory=list)
@@ -588,6 +592,7 @@ class Report(BaseModel):
     llm_usage: Optional[LLMUsage] = None
     lookback_minutes: int = 15
     recollection_triggered: bool = False
+    is_demo: bool = False
     trace_summary: Optional[TraceSummary] = None
     change_attribution: Optional[ChangeAttributionReport] = None
     validation_report: Optional[ValidationReport] = None
@@ -602,12 +607,26 @@ class Report(BaseModel):
 # ---- API request / response envelopes ----
 
 class InvestigateRequest(BaseModel):
-    title: str = Field(..., description="Short alert/incident title")
+    model_config = ConfigDict(populate_by_name=True)
+
+    title: str = Field(..., min_length=3, max_length=240, description="Short alert/incident title")
     description: str = Field("", description="Free-text details of the incident")
     severity: Severity = Severity.HIGH
     service: Optional[str] = None
     namespace: Optional[str] = None
+    timestamp: Optional[datetime] = Field(
+        None,
+        alias="incident_timestamp",
+        description="Optional ISO-8601 incident timestamp.",
+    )
     labels: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _strip_title(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
 
 class ApprovalRequest(BaseModel):

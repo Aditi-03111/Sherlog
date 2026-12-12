@@ -21,6 +21,9 @@
     $("#incident-service").value = sourceEl.dataset.presetService || "";
     $("#incident-namespace").value = sourceEl.dataset.presetNamespace || "";
     $("#incident-description").value = sourceEl.dataset.presetDescription || "";
+    if ($("#incident-timestamp")) {
+      $("#incident-timestamp").value = sourceEl.dataset.presetTimestamp || "";
+    }
     const sev = sourceEl.dataset.presetSeverity || "high";
     const radio = form.querySelector(`input[name="severity"][value="${sev}"]`);
     if (radio) radio.checked = true;
@@ -511,6 +514,13 @@
         className: report.mode === "live" ? "badge badge-info" : "badge badge-neutral",
         textContent: `Mode: ${modeLabel}`,
       }),
+      report.is_demo || report.mode === "mock"
+        ? el("span", {
+            id: "report-demo-badge",
+            className: "badge badge-high",
+            textContent: "DEMO DATA (SYNTHETIC)",
+          })
+        : null,
       el("span", {
         className: provBadgeClass,
         textContent: `Provider: ${report.provider} (${provStatus})`,
@@ -620,6 +630,20 @@
       rc.recommendation_detail || "No additional remediation notes provided.";
     $("#rca-risk").textContent = rc.risk || "Not specified.";
 
+    // Affected services
+    const affWrap = $("#affected-services-wrap");
+    const affServices = rc.affected_services || [];
+    if (affWrap && affServices.length) {
+      affWrap.hidden = false;
+      $("#rca-affected-services").replaceChildren(
+        ...affServices.map((svc) =>
+          el("span", { className: "badge badge-info mono", textContent: svc })
+        )
+      );
+    } else if (affWrap) {
+      affWrap.hidden = true;
+    }
+
     // Observed Facts (backend-verified)
     const obsWrap = $("#observed-facts-wrap");
     const obsFacts = rc.observed_facts || [];
@@ -717,6 +741,18 @@
       );
     } else if (claimWrap) {
       claimWrap.hidden = true;
+    }
+
+    // Contradictory / Non-Supporting Evidence
+    const contraWrap = $("#contradictory-wrap");
+    const contraItems = rc.contradictory_evidence || [];
+    if (contraWrap && contraItems.length) {
+      contraWrap.hidden = false;
+      $("#rca-contradictory-evidence").replaceChildren(
+        ...contraItems.map((item) => el("li", { textContent: item }))
+      );
+    } else if (contraWrap) {
+      contraWrap.hidden = true;
     }
 
     // Alternative hypotheses
@@ -1395,12 +1431,19 @@
 
       try {
         const fd = new FormData(form);
+        const rawTs = String(fd.get("timestamp") || "").trim();
+        let parsedTs = null;
+        if (rawTs) {
+          const dt = new Date(rawTs);
+          if (!Number.isNaN(dt.getTime())) parsedTs = dt.toISOString();
+        }
         const payload = {
           title: String(fd.get("title") || "").trim(),
           description: String(fd.get("description") || "").trim(),
           severity: String(fd.get("severity") || "high"),
           service: String(fd.get("service") || "").trim() || null,
           namespace: String(fd.get("namespace") || "").trim() || null,
+          timestamp: parsedTs,
           labels: collectLabels(),
         };
 

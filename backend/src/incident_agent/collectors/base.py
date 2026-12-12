@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
+from datetime import timezone
 from typing import Any
 
 from ..config import Settings, get_settings
@@ -94,8 +95,12 @@ class Collector(ABC):
     ) -> list[Evidence]:
         """Ensure every Evidence item records source, service, redacted payloads, and fingerprint."""
         for ev in items:
+            if ev.incident_id is None:
+                ev.incident_id = incident.id
             if not ev.source:
                 ev.source = self.name
+            if ev.timestamp.tzinfo is None:
+                ev.timestamp = ev.timestamp.replace(tzinfo=timezone.utc)
             if not ev.service:
                 raw_svc = None
                 if isinstance(ev.raw, dict):

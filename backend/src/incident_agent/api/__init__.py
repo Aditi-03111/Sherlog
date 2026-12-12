@@ -82,14 +82,20 @@ def health() -> dict:
 def investigate(req: InvestigateRequest) -> Report:
     """Run a full incident investigation and return a root-cause report."""
     settings = get_settings()
-    incident = Incident(
-        title=req.title,
-        description=req.description,
-        severity=req.severity,
-        service=req.service,
-        namespace=req.namespace,
-        labels=req.labels,
-    )
+    inc_kwargs: dict = {
+        "title": req.title,
+        "description": req.description,
+        "severity": req.severity,
+        "service": req.service,
+        "namespace": req.namespace,
+        "labels": req.labels,
+    }
+    if req.timestamp is not None:
+        from datetime import timezone
+
+        ts = req.timestamp if req.timestamp.tzinfo is not None else req.timestamp.replace(tzinfo=timezone.utc)
+        inc_kwargs["created_at"] = ts
+    incident = Incident(**inc_kwargs)
     report = run_investigation(incident, settings=settings)
     get_store().save(report)
     emit_audit_event(
