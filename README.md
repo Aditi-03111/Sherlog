@@ -8,7 +8,7 @@
 
 ---
 
-## Phase 6 setup for teammates and coding agents
+## Phase 6 setup for teammates 
 
 Use the trusted `feature/aegis-ml-integration` branch or a verified copy of this release.
 Start in the repository root containing both Compose files. A fresh checkout needs
