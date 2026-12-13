@@ -12,6 +12,7 @@ from ..models import (
     CitationAudit,
     CollectorOutcome,
     CollectorStatus,
+    ContradictoryEvidence,
     Evidence,
     EvidenceKind,
     Hypothesis,
@@ -79,6 +80,26 @@ def heuristic_root_cause(
         for e in anomalies
     ]
 
+    affected_services: list[str] = []
+    if incident.service:
+        affected_services.append(incident.service)
+    if change_attribution and change_attribution.downstream_services:
+        for svc in change_attribution.downstream_services:
+            if svc and svc not in affected_services:
+                affected_services.append(svc)
+    for e in anomalies:
+        if e.service and e.service not in affected_services:
+            affected_services.append(e.service)
+
+    contradictory_evidence: list[ContradictoryEvidence] = []
+    contradictory_refs: list[str] = []
+    for e in evidence:
+        if not e.anomalous:
+            contradictory_evidence.append(ContradictoryEvidence(
+                evidence_id=e.id, explanation=e.summary[:1200],
+            ))
+            contradictory_refs.append(e.id)
+
     uncertainty_notes: list[str] = []
     if collector_statuses:
         missing = [
@@ -112,9 +133,12 @@ def heuristic_root_cause(
         rc = RootCause(
             summary=summary,
             confidence=confidence,
+            affected_services=affected_services,
             contributing_factors=factors,
             evidence_refs=refs,
             unverified_refs=[],
+            contradictory_evidence=contradictory_evidence,
+            contradictory_evidence_refs=contradictory_refs,
             observed_facts=observed_facts,
             hypotheses=[primary, *alt_list],
             alternative_hypotheses=alt_list,
@@ -132,7 +156,9 @@ def heuristic_root_cause(
             recommendation_detail=detail,
             risk=risk,
         )
-        mappings, enriched_audit, claim_warnings = verify_claim_evidence_mappings(rc, evidence)
+        mappings, enriched_audit, claim_warnings = verify_claim_evidence_mappings(
+            rc, evidence, incident_id=incident.id
+        )
         rc.claim_mappings = mappings
         rc.citation_audit = enriched_audit
         for w in claim_warnings:
@@ -147,7 +173,7 @@ def heuristic_root_cause(
              if change.change_id == change_attribution.suspected_change_id),
             None,
         ) if change_attribution else None
-        pool_change = suspect.pool_size_change() if suspect and db_signal else None
+        pool_change = (suspect.pool_size_change() or suspect.pool_size_change("DB_POOL_SIZE")) if suspect and db_signal else None
         deploy_refs = [
             e.id for e in anomalies if e.kind == EvidenceKind.DEPLOYMENT
         ]

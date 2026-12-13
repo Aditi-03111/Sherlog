@@ -18,7 +18,7 @@ from enum import Enum
 from typing import Any, Literal, Optional
 from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 
 def _utcnow() -> datetime:
@@ -108,6 +108,7 @@ class Evidence(BaseModel):
     """A single finding produced by a collector."""
 
     id: str = Field(default_factory=lambda: _new_id("ev"))
+    incident_id: Optional[str] = None  # investigation ID this evidence belongs to
     fingerprint: Optional[str] = None  # stable deterministic hash of finding content
     source: str                       # collector name, e.g. "prometheus"
     kind: EvidenceKind = EvidenceKind.OTHER
@@ -247,11 +248,11 @@ class ChangeRecord(BaseModel):
     correlation_score: float = 0.0
     explanation: str = ""
 
-    def pool_size_change(self) -> tuple[int, int] | None:
+    def pool_size_change(self, key: str = "SQLALCHEMY_POOL_SIZE") -> tuple[int, int] | None:
         """Extract the old and new pool size from a complete config diff."""
         changes = {}
         for line in self.config_changes:
-            match = re.search(r"(?:^|:\s*)([+-])\s*SQLALCHEMY_POOL_SIZE\s*=\s*([1-9][0-9]*)\s*$", line)
+            match = re.search(rf"(?:^|:\s*)([+-])\s*{re.escape(key)}\s*=\s*([1-9][0-9]*)\s*$", line)
             if match:
                 changes[match[1]] = int(match[2])
         if changes.keys() == {"-", "+"}:
@@ -600,6 +601,7 @@ class RootCause(BaseModel):
     contributing_factors: list[str] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
     unverified_refs: list[str] = Field(default_factory=list)
+    contradictory_evidence_refs: list[str] = Field(default_factory=list)
     observed_facts: list[ObservedFact] = Field(default_factory=list)
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     alternative_hypotheses: list[Hypothesis] = Field(default_factory=list)
@@ -611,6 +613,21 @@ class RootCause(BaseModel):
     recommended_action: RemediationType = RemediationType.INVESTIGATE
     recommendation_detail: str = ""
     risk: str = ""
+
+    @field_validator("contradictory_evidence", mode="before")
+    @classmethod
+    def load_legacy_counterevidence(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        entries = []
+        for item in value:
+            if not isinstance(item, str):
+                entries.append(item)
+                continue
+            match = re.match(r"^\[(ev_[^\]]+)\]\s*(.+)$", item.strip())
+            if match:
+                entries.append({"evidence_id": match[1], "explanation": match[2][:1200]})
+        return entries
 
 
 class SimilarIncident(BaseModel):
@@ -660,6 +677,7 @@ class Report(BaseModel):
     llm_usage: Optional[LLMUsage] = None
     lookback_minutes: int = 15
     recollection_triggered: bool = False
+    is_demo: bool = False
     trace_summary: Optional[TraceSummary] = None
     change_attribution: Optional[ChangeAttributionReport] = None
     validation_report: Optional[ValidationReport] = None
@@ -680,7 +698,10 @@ class InvestigateRequest(BaseModel):
     severity: Severity = Severity.HIGH
     service: Optional[str] = Field(None, max_length=253)
     namespace: Optional[str] = Field(None, max_length=253)
-    incident_timestamp: Optional[AwareDatetime] = Field(None, description="Incident onset with a timezone")
+    incident_timestamp: Optional[AwareDatetime] = Field(
+        None, validation_alias=AliasChoices("incident_timestamp", "timestamp"),
+        description="Incident onset with a timezone",
+    )
     labels: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("title", "description", "service", "namespace", mode="before")

@@ -94,6 +94,7 @@ class Collector(ABC):
     ) -> list[Evidence]:
         """Ensure every Evidence item records source, service, redacted payloads, and fingerprint."""
         for ev in items:
+            ev.incident_id = ev.incident_id or incident.id
             ev.source = self.name
             if ev.timestamp.tzinfo is None:
                 ev.timestamp = ev.timestamp.replace(tzinfo=timezone.utc)

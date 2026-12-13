@@ -8,8 +8,8 @@ services:
       - path: .env
         required: false
     environment:
-      # Compose-level defaults; allow .env / shell env to override MOCK_MODE.
-      MOCK_MODE: "${MOCK_MODE:-true}"
+      # Use configured integrations by default; set MOCK_MODE=true for offline demos.
+      MOCK_MODE: "${MOCK_MODE:-false}"
       DATABASE_URL: "postgresql+psycopg2://incident:incident@postgres:5432/incidents"
       REDIS_URL: "redis://redis:6379/0"
     depends_on:

@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <script>
     try {
-      const t = localStorage.getItem("aegis-theme") || localStorage.getItem("sherlog-theme") || "phosphor";
+      const t = localStorage.getItem("aegis-theme") || "phosphor";
       if (t !== "phosphor") document.documentElement.dataset.t = t;
       document.querySelector('meta[name="color-scheme"]').content =
         t === "paper" ? "light" : "dark";
@@ -102,6 +102,15 @@
                 data-preset-severity="critical"
                 data-preset-description="Downstream database spans timing out on connection acquisition."
               >Payment Regression</button>
+              <button
+                type="button"
+                class="chip console-preset-btn"
+                data-preset-title="[DEMO] Payment service DB connection pool reduced from 100 to 10 under high traffic"
+                data-preset-service="payment-service"
+                data-preset-namespace="payments"
+                data-preset-severity="critical"
+                data-preset-description="High traffic caused QueuePool saturation (100 -> 10), elevated Postgres latency, payment 5xx failures, and downstream timeouts."
+              >Payment Pool 100→10 (Demo)</button>
             </div>
           </div>
 
@@ -111,6 +120,11 @@
             </button>
             <span class="presets-label">Fault-injection benchmarks (demo data)</span>
             <div class="preset-chips">
+              <button
+                type="button"
+                class="chip chip-eval"
+                data-eval-scenario="payment-pool-exhaustion"
+              >Run Payment 100→10 Demo</button>
               <button
                 type="button"
                 class="chip chip-eval"
@@ -455,6 +469,11 @@
                 </div>
               </div>
 
+              <div id="affected-services-wrap" class="factors-wrap" hidden>
+                <h4>Affected Services</h4>
+                <div id="rca-affected-services" class="chip-list"></div>
+              </div>
+
               <div id="observed-facts-wrap" class="factors-wrap" hidden>
                 <h4>Verified Observed Facts (Backend-Grounded)</h4>
                 <ul id="rca-observed-facts" class="factors-list"></ul>
@@ -475,7 +494,7 @@
                 <div id="rca-unverified-refs" class="cited-refs-list"></div>
               </div>
 
-              <div id="contradictory-evidence-wrap" class="factors-wrap" hidden>
+              <div id="contradictory-wrap" class="factors-wrap" hidden>
                 <h4>Contradictory Evidence</h4>
                 <ul id="rca-contradictory-evidence" class="factors-list"></ul>
               </div>

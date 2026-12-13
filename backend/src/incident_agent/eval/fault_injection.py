@@ -71,6 +71,7 @@ class FaultScenario:
     extra_deployments: tuple[FixtureDeployment, ...] = ()
     db_operation: str = "SELECT orders"
     db_error_message: str | None = None
+    is_demo: bool = False
 
 
 def _build_scenarios() -> dict[str, FaultScenario]:
@@ -316,6 +317,96 @@ def _build_scenarios() -> dict[str, FaultScenario]:
                 "backend/tests/test_api.py",
                 "backend/tests/test_fault_injection.py",
             ),
+        ),
+        "payment-pool-exhaustion": FaultScenario(
+            name="payment-pool-exhaustion",
+            title="[DEMO DATA] E-commerce payment service DB pool exhaustion under high traffic",
+            description=(
+                "DEMO DATA: High-traffic payment failures caused by reducing DB pool size "
+                "from 100 to 10; includes an unrelated frontend deploy to verify selectivity."
+            ),
+            severity=Severity.CRITICAL,
+            service="payment-service",
+            namespace="payments",
+            expected_actions=(RemediationType.ROLLBACK,),
+            prometheus_values={
+                "latency_p99_seconds": "6.8",
+                "error_rate_5xx": "0.34",
+                "cpu_usage": "0.45",
+                "memory_working_set_mb": "512.0",
+            },
+            alerts=[
+                {
+                    "labels": {
+                        "alertname": "PaymentPoolExhaustion",
+                        "severity": "critical",
+                        "service": "payment-service",
+                        "namespace": "payments",
+                    },
+                    "annotations": {
+                        "summary": "[DEMO DATA] payment-service p99 latency 6.8s and 34% 5xx during peak checkout",
+                    },
+                    "status": {"state": "active"},
+                    "startsAt": now_iso,
+                }
+            ],
+            loki_lines=[
+                "[DEMO DATA] ERROR payment-service psycopg2.OperationalError: QueuePool limit of size 10 overflow 0 reached",
+                "[DEMO DATA] ERROR payment-service downstream checkout timeout waiting for Postgres connection",
+            ],
+            k8s_pods=[
+                {
+                    "metadata": {
+                        "name": "payment-service-7c9f",
+                        "namespace": "payments",
+                        "labels": {"app": "payment-service"},
+                    },
+                    "status": {
+                        "phase": "Running",
+                        "containerStatuses": [
+                            {
+                                "name": "payment-service",
+                                "image": "ghcr.io/aegis-demo/payment-service:v4.1.8",
+                                "imageID": "docker-pullable://payment-service@sha256:dec418",
+                                "ready": True,
+                                "started": True,
+                                "restartCount": 0,
+                                "state": {"running": {"startedAt": "2026-12-02T01:30:00Z"}},
+                                "lastState": {},
+                            }
+                        ],
+                    },
+                }
+            ],
+            k8s_pod_logs={},
+            k8s_events=[],
+            github_commit_msg="payment-service: reduce DB_POOL_SIZE from 100 to 10",
+            github_affected_service="payment-service",
+            github_changed_file="services/payment-service/config.py",
+            github_patch=(
+                "@@ -1,4 +1,4 @@\n"
+                "-DB_POOL_SIZE = 100\n"
+                "+DB_POOL_SIZE = 10\n"
+                "-SQLALCHEMY_POOL_SIZE = 100\n"
+                "+SQLALCHEMY_POOL_SIZE = 10\n"
+            ),
+            deploy_offset_minutes=-7.0,
+            extra_deployments=(
+                FixtureDeployment(
+                    id=419, sha="f9e8d7c6b5a4", service="frontend",
+                    message="frontend: adjust marketing banner spacing", changed_file="frontend/banner.css",
+                    patch="@@ -1,2 +1,2 @@\n-.banner{margin:12px}\n+.banner{margin:16px}\n", offset_minutes=-3.0,
+                ),
+            ),
+            jenkins_jobs=[{"name": "payments-ci", "lastBuild": {"number": 418, "result": "SUCCESS"}}],
+            ground_truth_keywords=("deployment", "regression", "pool", "10"),
+            ground_truth_blamed_change=True,
+            expected_relevant_tests=(
+                "backend/tests/test_store.py",
+                "backend/tests/test_api.py",
+                "backend/tests/test_fault_injection.py",
+            ),
+            is_demo=True,
         ),
         "faulty-deployment": FaultScenario(
             name="faulty-deployment",
@@ -1006,6 +1097,7 @@ def _evaluate_fixture(
             severity=scenario.severity,
             service=scenario.service,
             namespace=scenario.namespace,
+            labels={"demo": "true", "scenario": scenario.name} if scenario.is_demo else {},
         )
 
         if scenario.simulate_llm_error:
@@ -1021,6 +1113,7 @@ def _evaluate_fixture(
             report = run_investigation(incident, settings=live_settings, use_langgraph=True)
 
     report.data_origin = "demo"
+    report.is_demo = True
     live_count = sum(1 for c in report.collector_statuses if c.status == CollectorStatus.LIVE)
     valid_cites = len(report.root_cause.evidence_refs)
     unverified_cites = len(report.root_cause.unverified_refs)

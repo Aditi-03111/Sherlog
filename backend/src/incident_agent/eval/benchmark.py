@@ -283,6 +283,20 @@ def _aggregate(rows: list[ScenarioBenchmarkMetrics]) -> dict[str, Any]:
     }
 
 
+BENCHMARK_SCENARIOS: tuple[str, ...] = (
+    "oomkill-checkout",
+    "db-pool-latency",
+    "payment-latency-regression",
+    "faulty-deployment",
+    "innocent-frontend-deploy",
+    "post-onset-deployment",
+    "missing-logs",
+    "missing-traces",
+    "gemini-timeout",
+    "gemini-rate-limit",
+)
+
+
 def run_benchmark_comparison(
     *,
     settings: Settings | None = None,
@@ -291,7 +305,7 @@ def run_benchmark_comparison(
 ) -> BenchmarkComparisonReport:
     """Run all 10 scenarios comparing AEGIS against Naive Single-Prompt Triage."""
     cfg = settings or get_settings()
-    names = scenario_names or list(SCENARIOS.keys())
+    names = scenario_names or list(BENCHMARK_SCENARIOS)
     selection_svc = TestSelectionService(
         historical_records=build_synthetic_training_history()
     )

@@ -2,7 +2,7 @@
   "packages": {
     ".": {
       "release-type": "python",
-      "package-name": "sherlog",
+      "package-name": "aegis",
       "extra-files": [
         {
           "type": "generic",

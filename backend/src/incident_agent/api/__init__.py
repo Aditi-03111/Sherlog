@@ -96,6 +96,8 @@ def investigate(req: InvestigateRequest) -> Report:
     """Run a full incident investigation and return a root-cause report."""
     settings = get_settings()
     incident = Incident.model_validate(redact_value(req.model_dump(), collect_runtime_secrets(settings)))
+    if req.incident_timestamp is not None:
+        incident.created_at = req.incident_timestamp
     report = run_investigation(incident, settings=settings)
     get_store().save(report)
     emit_audit_event(

@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "AEGIS — Evidence-Grounded Root-Cause Intelligence for Cloud-Native Systems."
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{ name = "Sherlog Contributors" }]
+authors = [{ name = "Aegis Contributors" }]
 keywords = ["devops", "sre", "incident", "ai", "agent", "llm", "observability"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -49,7 +49,6 @@ Changelog = "https://github.com/Aditi-03111/Sherlog/blob/master/CHANGELOG.md"
 
 [project.scripts]
 aegis = "incident_agent.cli:main"
-sherlog = "incident_agent.cli:main"
 incident-agent = "incident_agent.cli:main"
 
 [tool.setuptools.packages.find]

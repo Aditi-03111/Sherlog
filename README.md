@@ -4,14 +4,14 @@
 > **Team:** Veronica Protocol · **Event:** CODERED '26 – Track 01 – PS 02  
 > **Primary Direction:** Root-Cause Localization · **Differentiator:** Change-Aware Investigation
 
-*(Evolved from `Sherlog` — preserving all core telemetry collectors, persistence layers, and CRT terminal styling while adding distributed tracing, temporal change attribution, ML-based fix validation, and human-controlled remediation.)*
+*(Preserving all core telemetry collectors, persistence layers, and CRT terminal styling alongside distributed tracing, temporal change attribution, ML-based fix validation, and human-controlled remediation.)*
 
 ---
 
 ## Integrated Architecture (Three Modules)
 
 ```text
-  Incident Intake (CLI: aegis/sherlog | FastAPI | AEGIS Workbench /ui)
+  Incident Intake (CLI: aegis | FastAPI | AEGIS Workbench /ui)
                                  │
                                  ▼
   ┌─────────────────────────────────────────────────────────────────────┐
@@ -100,6 +100,23 @@ Set `MOCK_MODE=false`, `LLM_PROVIDER=gemini`, `GEMINI_API_KEY`, and the applicab
 1. Start the payment challenge, open **Aegis Validate**, and select **Run Fix Validation**.
 2. Open **Compare Fixes Under the Same Checkout Load**. The frontend rollback control keeps the pool at 10 connections, while the proposed fix restores the pool to 100. Each case replays the same three bursts in a fresh SQLite database.
 3. Inspect the proposed config diff and selected test reasons. The **Workspace Regression Checks** table reports tests run against the current code. The checkout comparison records a separate measurement of the proposed configuration. Both results are saved with the incident report.
+
+### Docker Compose Demo Modes
+
+Docker Compose defaults to **live mode** (`MOCK_MODE=false`): configured integrations are used, and missing or failing sources are reported as `unconfigured` or `error` rather than replaced with synthetic evidence. Configure the integrations you want to demonstrate in `.env`.
+
+```bash
+# Live mode (default, unless MOCK_MODE is set in your environment or .env)
+docker compose up --build
+
+# Predictable offline mode with synthetic evidence (Bash)
+MOCK_MODE=true docker compose up --build
+
+# Force live mode even if .env sets MOCK_MODE=true (Bash)
+MOCK_MODE=false docker compose up --build
+```
+
+In PowerShell, set `$env:MOCK_MODE = "true"` or `"false"` before `docker compose up --build`. Verify the active mode at `http://localhost:8000/health`: `mock_mode` must be `true` for mock mode and `false` for live mode. In live mode, check the investigation's collector statuses to confirm configured sources returned live data and unavailable ones are clearly identified.
 
 ### Testing & Linting
 

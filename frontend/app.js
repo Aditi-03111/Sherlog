@@ -24,6 +24,9 @@
     $("#incident-service").value = sourceEl.dataset.presetService || "";
     $("#incident-namespace").value = sourceEl.dataset.presetNamespace || "";
     $("#incident-description").value = sourceEl.dataset.presetDescription || "";
+    if ($("#incident-timestamp")) {
+      $("#incident-timestamp").value = sourceEl.dataset.presetTimestamp || "";
+    }
     const sev = sourceEl.dataset.presetSeverity || "high";
     const radio = form.querySelector(`input[name="severity"][value="${sev}"]`);
     if (radio) radio.checked = true;
@@ -111,7 +114,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Synchronized CRT Theme Switcher (matches home.html 6 themes via sherlog-theme)
+  // Synchronized CRT Theme Switcher (matches home.html 6 themes via aegis-theme)
   // -------------------------------------------------------------------------
   function initThemeToggle() {
     const meta = document.querySelector('meta[name="color-scheme"]');
@@ -122,7 +125,7 @@
 
     const currentTheme = () => {
       try {
-        return localStorage.getItem("aegis-theme") || localStorage.getItem("sherlog-theme") || "phosphor";
+        return localStorage.getItem("aegis-theme") || "phosphor";
       } catch (_) {
         return document.documentElement.dataset.t || "phosphor";
       }
@@ -157,7 +160,6 @@
 
       try {
         localStorage.setItem("aegis-theme", next);
-        localStorage.setItem("sherlog-theme", next);
       } catch (_) {}
     };
 
@@ -173,7 +175,7 @@
     }
 
     window.addEventListener("storage", (e) => {
-      if (e.key === "aegis-theme" || e.key === "sherlog-theme") {
+      if (e.key === "aegis-theme") {
         applyTheme(e.newValue || "phosphor");
       }
     });
@@ -574,7 +576,8 @@
     renderPaymentRecovery(report.payment_demo_recovery);
 
     // Badges
-    const origin = report.data_origin || (report.payment_demo_recovery ? "demo" : report.mode || "mock");
+    const origin = report.data_origin || (report.is_demo || report.payment_demo_recovery ? "demo" : report.mode || "mock");
+    const synthetic = origin !== "live";
     const provStatus = report.provider_status || "mock";
     const provBadgeClass =
       provStatus === "error" || provStatus === "unconfigured"
@@ -585,8 +588,9 @@
       badgeForSeverity(inc.severity),
       badgeForApproval(report),
       el("span", {
-        className: origin === "live" ? "badge badge-info" : "badge badge-neutral",
-        textContent: origin === "demo" ? "DEMO DATA · Synthetic telemetry" : `Mode: ${origin.toUpperCase()}`,
+        id: synthetic ? "report-demo-badge" : null,
+        className: synthetic ? "badge badge-high" : "badge badge-info",
+        textContent: synthetic ? "DEMO DATA · Synthetic telemetry" : "Mode: LIVE",
       }),
       el("span", {
         className: provBadgeClass,
@@ -699,6 +703,20 @@
       rc.recommendation_detail || "No additional remediation notes provided.";
     $("#rca-risk").textContent = rc.risk || "Not specified.";
 
+    // Affected services
+    const affWrap = $("#affected-services-wrap");
+    const affServices = rc.affected_services || [];
+    if (affWrap && affServices.length) {
+      affWrap.hidden = false;
+      $("#rca-affected-services").replaceChildren(
+        ...affServices.map((svc) =>
+          el("span", { className: "badge badge-info mono", textContent: svc })
+        )
+      );
+    } else if (affWrap) {
+      affWrap.hidden = true;
+    }
+
     // Observed Facts (backend-verified)
     const obsWrap = $("#observed-facts-wrap");
     const obsFacts = rc.observed_facts || [];
@@ -738,7 +756,7 @@
     }
 
     const contradictions = rc.contradictory_evidence || [];
-    $("#contradictory-evidence-wrap").hidden = !contradictions.length;
+    $("#contradictory-wrap").hidden = !contradictions.length;
     $("#rca-contradictory-evidence").replaceChildren(
       ...contradictions.map((entry) => el("li", {}, [
         citationButton(entry.evidence_id), ` ${entry.explanation}`,

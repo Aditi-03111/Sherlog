@@ -71,11 +71,11 @@ class _ParsedAlternativeHypothesis(BaseModel):
 class _ParsedRCAPayload(BaseModel):
     summary: str = "Undetermined root cause"
     incident_summary: str = ""
-    affected_services: list[str] = Field(default_factory=list)
-    contradictory_evidence: list[ContradictoryEvidence] = Field(default_factory=list)
     confidence: Any = 0.0
+    affected_services: list[str] | str = Field(default_factory=list)
     contributing_factors: list[str] | str = Field(default_factory=list)
     evidence_refs: list[str] | str = Field(default_factory=list)
+    contradictory_evidence: list[ContradictoryEvidence | str] | str = Field(default_factory=list)
     alternative_hypotheses: list[_ParsedAlternativeHypothesis] = Field(default_factory=list)
     uncertainty_notes: list[str] | str = Field(default_factory=list)
     insufficient_evidence: bool = False
@@ -208,7 +208,7 @@ def _evidence_supports_claim(claim_text: str, ev: Evidence) -> tuple[bool, str]:
     ev_domains = _active_domains(ev_tokens, ev_blob)
 
     is_exclusion_note = any(
-        w in claim_low for w in ("innocent", "excluded", "unrelated", "not deployed", "after onset", "nominal", "no anomalies")
+        w in claim_low for w in ("innocent", "excluded", "unrelated", "not deployed", "after onset", "nominal", "no anomalies", "running normally", "healthy")
     )
     if ev.kind == EvidenceKind.DEPLOYMENT and any(m in ev_detail_low for m in _EXCLUDED_CHANGE_MARKERS):
         if not is_exclusion_note:
@@ -243,13 +243,18 @@ def _evidence_supports_claim(claim_text: str, ev: Evidence) -> tuple[bool, str]:
 def verify_claim_evidence_mappings(
     root_cause: RootCause,
     evidence: list[Evidence],
+    *,
+    incident_id: str | None = None,
 ) -> tuple[list[ClaimEvidenceMapping], CitationAudit, list[str]]:
-    """Verify claim-level evidence support (ID existence AND factual alignment)."""
-    ev_by_id = {
-        e.id: e for e in evidence
-        if e.source.strip() and e.timestamp.utcoffset() is not None
+    """Verify claim-level evidence support (ID existence, scope, source/ts, and factual alignment)."""
+    ev_by_id = {e.id: e for e in evidence}
+    valid_ids = {
+        e.id
+        for e in evidence
+        if (incident_id is None or e.incident_id is None or e.incident_id == incident_id)
+        and bool(str(e.source or "").strip())
+        and e.timestamp.utcoffset() is not None
     }
-    valid_ids = set(ev_by_id.keys())
     claims_to_audit: list[
         tuple[str, Literal["summary", "hypothesis", "alternative_hypothesis", "contributing_factor"], str, list[str]]
     ] = [
@@ -280,7 +285,13 @@ def verify_claim_evidence_mappings(
         for ref in dedup_cited:
             if ref not in valid_ids:
                 missing_ids.append(ref)
-                reasons.append(f"{ref} does not exist in collected evidence.")
+                ev_obj = ev_by_id.get(ref)
+                if ev_obj is not None and incident_id and ev_obj.incident_id and ev_obj.incident_id != incident_id:
+                    reasons.append(f"{ref} belongs to another investigation ({ev_obj.incident_id}).")
+                elif ev_obj is not None and not str(ev_obj.source or "").strip():
+                    reasons.append(f"{ref} lacks valid source attribution.")
+                else:
+                    reasons.append(f"{ref} does not exist in collected evidence.")
                 continue
             ok, why = _evidence_supports_claim(ctext, ev_by_id[ref])
             if ok:
@@ -456,6 +467,7 @@ def parse_root_cause(
     valid_evidence_ids: set[str] | None = None,
     evidence: list[Evidence] | None = None,
     collector_statuses: list[CollectorOutcome] | None = None,
+    incident_id: str | None = None,
 ) -> RootCause:
     """Parse an LLM response into a Pydantic-validated, citation-audited RootCause."""
     data = _extract_json(text)
@@ -494,6 +506,16 @@ def parse_root_cause(
         if isinstance(parsed.contributing_factors, str)
         else [str(f) for f in parsed.contributing_factors]
     )
+    contradictory = (
+        [parsed.contradictory_evidence]
+        if isinstance(parsed.contradictory_evidence, str)
+        else parsed.contradictory_evidence
+    )
+    affected_services = (
+        [s.strip() for s in parsed.affected_services.split(",") if s.strip()]
+        if isinstance(parsed.affected_services, str)
+        else [str(s).strip() for s in parsed.affected_services if str(s).strip()]
+    )
     uncertainty_notes = (
         [parsed.uncertainty_notes]
         if isinstance(parsed.uncertainty_notes, str)
@@ -503,6 +525,7 @@ def parse_root_cause(
     evidence_by_id = {
         e.id: e for e in (evidence or [])
         if e.source.strip() and e.timestamp.utcoffset() is not None
+        and (incident_id is None or e.incident_id is None or e.incident_id == incident_id)
     }
     if evidence is not None:
         in_scope = set(evidence_by_id)
@@ -511,7 +534,7 @@ def parse_root_cause(
     dedup_refs = _dedup_clean_refs(parsed.evidence_refs)
     verified_refs, unverified_refs = _partition_refs(dedup_refs, valid_evidence_ids)
 
-    # Also audit any inline [ev_*] references in contributing_factors.
+    # Also audit any inline [ev_*] references in contributing_factors & contradictory_evidence.
     if valid_evidence_ids is not None:
         for factor in factors:
             for match in _INLINE_EV_RE.findall(factor):
@@ -545,18 +568,21 @@ def parse_root_cause(
             )
         )
 
-    counterevidence = []
-    for item in parsed.contradictory_evidence:
-        ref = item.evidence_id.strip().strip("[]")
-        if ref not in evidence_by_id or (valid_evidence_ids is not None and ref not in valid_evidence_ids):
-            if ref and ref not in unverified_refs:
-                unverified_refs.append(ref)
-            continue
-        ev = evidence_by_id[ref]
-        if _evidence_supports_claim(item.explanation, ev)[0]:
-            counterevidence.append(ContradictoryEvidence(evidence_id=ref, explanation=item.explanation))
-        else:
-            uncertainty_notes.append(f"Proposed counterevidence {ref} did not support its explanation.")
+    counterevidence: dict[str, ContradictoryEvidence] = {}
+    for item in contradictory:
+        entries = (
+            [(ref, item) for ref in _INLINE_EV_RE.findall(item)]
+            if isinstance(item, str) else [(item.evidence_id.strip().strip("[]"), item.explanation)]
+        )
+        for ref, explanation in entries:
+            if ref not in evidence_by_id or (valid_evidence_ids is not None and ref not in valid_evidence_ids):
+                if ref and ref not in unverified_refs:
+                    unverified_refs.append(ref)
+                continue
+            if _evidence_supports_claim(explanation, evidence_by_id[ref])[0]:
+                counterevidence[ref] = ContradictoryEvidence(evidence_id=ref, explanation=explanation[:1200])
+            else:
+                uncertainty_notes.append(f"Proposed counterevidence {ref} did not support its explanation.")
 
     summary = str(parsed.summary or "Undetermined root cause").strip() or "Undetermined root cause"
     primary_hypothesis = Hypothesis(
@@ -633,13 +659,14 @@ def parse_root_cause(
         incident_summary=parsed.incident_summary.strip(),
         affected_services=sorted({
             ev.service for ev in evidence_by_id.values()
-            if ev.service and ev.service in parsed.affected_services
+            if ev.service and (ev.service in affected_services or (not affected_services and ev.anomalous))
         }),
-        contradictory_evidence=counterevidence,
         confidence=confidence,
         contributing_factors=factors,
         evidence_refs=verified_refs,
         unverified_refs=unverified_refs,
+        contradictory_evidence=list(counterevidence.values()),
+        contradictory_evidence_refs=list(counterevidence),
         observed_facts=observed_facts,
         hypotheses=hypotheses,
         alternative_hypotheses=alt_hypotheses,
@@ -651,7 +678,9 @@ def parse_root_cause(
         risk=str(parsed.risk or "").strip(),
     )
     if evidence is not None:
-        mappings, enriched_audit, claim_warnings = verify_claim_evidence_mappings(rc, evidence)
+        mappings, enriched_audit, claim_warnings = verify_claim_evidence_mappings(
+            rc, evidence, incident_id=incident_id
+        )
         rc.claim_mappings = mappings
         rc.citation_audit = enriched_audit
         for w in claim_warnings:

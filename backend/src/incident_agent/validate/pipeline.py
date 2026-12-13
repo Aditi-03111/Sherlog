@@ -62,14 +62,12 @@ def generate_proposed_fix(report: Report) -> ProposedFix:
             f"-active_change: {suspected.change_id}",
             "+active_change: previous_known_good",
         ]
-        if pool_change := suspected.pool_size_change():
-            previous, deployed = pool_change
-            before_cfg["SQLALCHEMY_POOL_SIZE"] = deployed
-            after_cfg["SQLALCHEMY_POOL_SIZE"] = previous
-            diff_lines.extend([
-                f"-SQLALCHEMY_POOL_SIZE = {deployed}",
-                f"+SQLALCHEMY_POOL_SIZE = {previous}",
-            ])
+        for key in ("SQLALCHEMY_POOL_SIZE", "DB_POOL_SIZE"):
+            if pool_change := suspected.pool_size_change(key):
+                previous, deployed = pool_change
+                before_cfg[key] = deployed
+                after_cfg[key] = previous
+                diff_lines.extend([f"-{key} = {deployed}", f"+{key} = {previous}"])
         return ProposedFix(
             action_type=RemediationType.ROLLBACK,
             target_service=target_svc,

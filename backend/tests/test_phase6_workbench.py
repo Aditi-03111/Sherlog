@@ -40,6 +40,15 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             page = browser.new_page(timezone_id="UTC")
+            # Keep Playwright test hermetic against external font CDN hiccups without silencing local errors.
+            page.route(
+                "https://fonts.googleapis.com/**",
+                lambda route: route.fulfill(status=200, content_type="text/css", body=""),
+            )
+            page.route(
+                "https://fonts.gstatic.com/**",
+                lambda route: route.fulfill(status=200, content_type="font/woff2", body=b""),
+            )
             page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
             page.on(
                 "console",
@@ -48,13 +57,17 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
                 else None,
             )
 
-            # Verify landing page
-            page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
-            assert page.title().startswith("AEGIS")
+            # Verify landing page and wait for its live /health badge fetch before navigating
+            page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
+            assert "AEGIS" in page.title()
+            page.wait_for_function(
+                "() => !document.querySelector('#status-badge').textContent.includes('CHECKING')",
+                timeout=10000,
+            )
 
             # Verify Workbench (/ui)
-            page.goto(f"http://127.0.0.1:{port}/ui", wait_until="domcontentloaded")
-            assert page.title().startswith("AEGIS")
+            page.goto(f"http://127.0.0.1:{port}/ui", wait_until="load")
+            assert "AEGIS" in page.title()
             page.wait_for_selector("#investigate-form")
 
             # Click preset & submit investigation
@@ -63,8 +76,12 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
             page.click("#investigate-submit")
             page.wait_for_selector("#report-view:not([hidden])", timeout=15000)
 
-            # Verify Aegis Investigate panels
+            # Verify Aegis Investigate panels (facts, affected services, contradictory, claims, demo badge)
             assert page.is_visible("#workbench-investigate")
+            assert page.is_visible("#report-demo-badge")
+            assert page.is_visible("#affected-services-wrap")
+            assert page.is_visible("#contradictory-wrap")
+            assert page.is_visible("#claim-mappings-wrap")
             assert page.is_visible("#change-attribution-panel")
             assert page.is_visible("#trace-summary-panel")
             expect(page.locator("#report-meta")).to_contain_text("Incident onset")
@@ -105,6 +122,12 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
                 "() => document.querySelector('#remediate-exec-outcome').textContent.includes('executed')",
                 timeout=10000,
             )
+
+            # Verify stored report can be reopened after reload
+            page.reload(wait_until="load")
+            page.wait_for_selector("#history-list .history-item", timeout=10000)
+            page.click("#history-list .history-item")
+            page.wait_for_selector("#report-view:not([hidden])", timeout=10000)
             browser.close()
     finally:
         server.should_exit = True

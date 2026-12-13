@@ -381,6 +381,7 @@ def run_investigation(
                     evidence_id=change.evidence_id, explanation=change.explanation
                 )
     root.contradictory_evidence = list(counterevidence.values())
+    root.contradictory_evidence_refs = list(counterevidence)
     services = dict.fromkeys(
         svc for svc in (
             incident.service,
@@ -389,6 +390,7 @@ def run_investigation(
             *(span.service_name for span in (trace.spans if trace else []) if span.error),
         ) if svc
     )
+    root.affected_services = list(services)
     chronology = [IncidentTimelineEntry(
         timestamp=attribution.incident_onset_at if attribution else incident.reference_time,
         label="Incident onset",
@@ -420,6 +422,7 @@ def run_investigation(
         incident_summary=incident.description or incident.title,
         affected_services=list(services),
         evidence=evidence,
+        is_demo=settings.mock_mode or (incident.labels or {}).get("demo") == "true",
         collector_statuses=state.get("collector_statuses", []),
         root_cause=root,
         similar_incidents=state.get("similar_incidents", []),
