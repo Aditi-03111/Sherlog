@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .api import router
 from .config import get_settings
+from .store import ReportStoreUnavailable
 
 
 def _resolve_frontend_dir() -> Path:
@@ -45,6 +47,20 @@ def create_app() -> FastAPI:
         ),
     )
     app.include_router(router)
+
+    @app.exception_handler(ReportStoreUnavailable)
+    async def report_storage_unavailable(_: Request, exc: ReportStoreUnavailable) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # Validation inputs can include credentials copied from an alert.
+        details = [
+            {key: error[key] for key in ("loc", "msg", "type")}
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": details})
+
     frontend_dir = _resolve_frontend_dir()
     if frontend_dir.is_dir():
         app.mount("/static", StaticFiles(directory=frontend_dir), name="static")

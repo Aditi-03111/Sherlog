@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import incident_agent.store as store_module
+from incident_agent.config import get_settings
 from incident_agent.main import create_app
 
 
@@ -66,6 +67,42 @@ def test_get_report_roundtrip(client):
     fetched = client.get(f"/reports/{report_id}")
     assert fetched.status_code == 200
     assert fetched.json()["id"] == report_id
+
+
+def test_timestamped_investigation_survives_sql_store_restart(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'round2.db'}")
+    monkeypatch.setenv("REDIS_URL", "")
+    get_settings.cache_clear()
+    response = client.post("/investigate", json={
+        "title": "Payment latency at checkout",
+        "service": "api",
+        "severity": "high",
+        "incident_timestamp": "2026-12-10T18:20:00+05:30",
+    })
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["data_origin"] == "mock"
+    assert "api" in report["affected_services"]
+    assert report["change_attribution"]["incident_onset_at"] == "2026-12-10T12:50:00Z"
+    assert client.get("/health").json()["storage_backend"] == "sql"
+    store_module._store = None
+    stored = client.get(f"/reports/{report['id']}")
+    assert stored.status_code == 200
+    assert stored.json()["signal_timeline"] == report["signal_timeline"]
+    assert stored.json()["incident"] == report["incident"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"title": "   "},
+    {"title": "Checkout failures", "severity": "urgent"},
+    {"title": "Checkout failures", "incident_timestamp": "not a date"},
+    {"title": "Checkout failures", "incident_timestamp": "2026-12-10T12:50:00"},
+])
+def test_invalid_incident_is_rejected_without_creating_report(client, payload):
+    response = client.post("/investigate", json=payload)
+    assert response.status_code == 422
+    assert all("input" not in error for error in response.json()["detail"])
+    assert client.get("/reports").json()["total"] == 0
 
 
 def test_get_report_404(client):

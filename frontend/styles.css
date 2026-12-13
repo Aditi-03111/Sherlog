@@ -235,8 +235,6 @@ body::after {
 }
 
 .topbar-inner {
-  max-inline-size: 1480px;
-  margin-inline: auto;
   padding: 0 24px;
   min-block-size: 58px;
   display: flex;
@@ -414,6 +412,10 @@ body::after {
   display: none;
 }
 
+#api-auth-open[hidden], #signal-timeline[hidden] {
+  display: none;
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -426,14 +428,253 @@ main {
 }
 
 .workspace {
+  overflow-wrap: anywhere;
   width: 100%;
-  max-inline-size: 1480px;
-  margin-inline: auto;
   padding: 20px 24px 36px;
   display: grid;
   grid-template-columns: minmax(320px, 410px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
+}
+
+.workspace[hidden],
+.flow-view[hidden]:not(:target),
+main:has(> #flow:target) > .workspace {
+  display: none;
+}
+
+/* Keep the fragment link usable before the Workbench script has loaded. */
+.flow-view:target {
+  display: block;
+}
+
+.flow-view {
+  max-inline-size: 960px;
+  margin-inline: auto;
+  padding: clamp(1.25rem, 4vw, 3rem) clamp(1rem, 4vw, 2rem) 4rem;
+}
+
+.flow-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-block-end: 1.5rem;
+  padding-block-end: 1.1rem;
+  border-block-end: 1px dashed var(--acd);
+}
+
+.flow-header h1 {
+  margin: 0;
+  font-size: clamp(1.55rem, 4vw, 2.4rem);
+  line-height: 1.15;
+}
+
+.flow-view p {
+  margin: 0;
+  color: var(--fg);
+  font: 0.9rem/1.55 var(--font-sans);
+}
+
+.flow-header p {
+  margin-block-start: 0.45rem;
+  color: var(--mut);
+}
+
+.flow-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.flow-controls[hidden] {
+  display: none;
+}
+
+.flow-steps {
+  --marker-size: 2.5rem;
+  --step-gap: 0.85rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--step-gap);
+}
+
+.flow-steps[hidden] {
+  display: none;
+}
+
+.flow-step-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.flow-records {
+  padding-inline-start: 1.2rem;
+  margin: 0.45rem 0;
+  overflow-wrap: anywhere;
+}
+
+.flow-card .btn {
+  margin-block-start: 0.65rem;
+}
+
+.incident-flow-steps > li[aria-current="step"] .flow-marker {
+  background: var(--ac-soft);
+  border-color: var(--ac);
+}
+
+.incident-flow-steps > li:not([data-traversed])::after {
+  display: none;
+}
+
+.flow-steps > li {
+  --delay: 0s;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--marker-size) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(0.55rem, 2vw, 1.2rem);
+}
+
+.flow-steps > li:nth-child(2) { --delay: 0.75s; }
+.flow-steps > li:nth-child(3) { --delay: 1.5s; }
+.flow-steps > li:nth-child(4) { --delay: 2.25s; }
+.flow-steps > li:nth-child(5) { --delay: 3s; }
+.flow-steps > li:nth-child(6) { --delay: 3.75s; }
+.flow-steps > li:nth-child(7) { --delay: 4.5s; }
+
+.flow-steps > li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-block: var(--marker-size) calc(-1 * var(--step-gap));
+  inset-inline-start: calc(var(--marker-size) / 2);
+  inline-size: 1px;
+  background: var(--acd);
+}
+
+.flow-steps > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-block-start: var(--marker-size);
+  inset-inline-start: calc(var(--marker-size) / 2 - 2px);
+  inline-size: 5px;
+  block-size: 9px;
+  border-radius: 3px;
+  background: var(--ac);
+  box-shadow: 0 0 0.45rem var(--ac);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.flow-marker {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  background: var(--surface);
+  border: 1px solid var(--acd);
+  color: var(--ac);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.flow-card {
+  padding: 0.85rem clamp(0.75rem, 2vw, 1.2rem);
+  background: var(--surface);
+  border: 1px solid var(--acd);
+  border-inline-start-width: 3px;
+}
+
+.flow-card h2,
+.flow-card h3 {
+  margin: 0 0 0.3rem;
+  font-size: 1rem;
+}
+
+.flow-card .flow-retry {
+  margin-block-start: 0.65rem;
+  padding-inline-start: 0.65rem;
+  border-inline-start: 1px dashed var(--ac);
+}
+
+.flow-decisions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.55rem;
+  margin-block-start: 0.7rem;
+}
+
+.flow-decisions > div {
+  padding: 0.65rem;
+  background: var(--surface-alt);
+  border: 1px solid var(--acd);
+}
+
+.flow-decisions h3 {
+  font-size: 0.8rem;
+  color: var(--ac);
+}
+
+.flow-detail {
+  margin-block-start: 0.7rem;
+  border-block-start: 1px dashed var(--acd);
+}
+
+.flow-detail summary {
+  padding-block: 0.5rem;
+  color: var(--ac);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.flow-card:has(.flow-detail[open]),
+.flow-steps > li:has(.flow-detail[open]) .flow-marker {
+  border-color: var(--ac);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .flow-steps.is-playing:not(.incident-flow-steps) :is(.flow-marker, .flow-card),
+  .incident-flow-steps.is-playing > li[data-traversed] :is(.flow-marker, .flow-card) {
+    animation: flow-highlight 1.05s ease-out var(--delay);
+  }
+
+  .flow-steps.is-playing:not(.incident-flow-steps) > li:not(:last-child)::before,
+  .incident-flow-steps.is-playing > li[data-traversed]:has(+ li[data-traversed])::before {
+    animation: flow-connector 0.5s ease-in-out calc(var(--delay) + 0.3s);
+  }
+
+  .flow-steps.is-playing:not(.incident-flow-steps) > li:not(:last-child)::after,
+  .incident-flow-steps.is-playing > li[data-traversed]:has(+ li[data-traversed])::after {
+    animation: flow-signal 0.5s linear calc(var(--delay) + 0.25s);
+  }
+
+  .flow-steps.is-paused :is(.flow-marker, .flow-card),
+  .flow-steps.is-paused > li:not(:last-child)::before,
+  .flow-steps.is-paused > li:not(:last-child)::after {
+    animation-play-state: paused;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-controls { display: none; }
+}
+
+@keyframes flow-highlight {
+  35% { border-color: var(--ac); background-color: var(--ac-soft); }
+}
+
+@keyframes flow-connector {
+  45% { background-color: var(--ac); }
+}
+
+@keyframes flow-signal {
+  12%, 88% { opacity: 1; }
+  100% { inset-block-start: calc(100% + var(--step-gap) - 9px); }
 }
 
 @media (max-width: 980px) {
@@ -574,6 +815,7 @@ main {
 }
 
 .field {
+  min-inline-size: 0;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -721,12 +963,13 @@ textarea {
 
 .label-pair {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: 0.4rem;
   align-items: center;
 }
 
 .form-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 0.5rem;
   align-items: center;
@@ -1046,7 +1289,7 @@ textarea {
 
 .collector-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 195px), 1fr));
   gap: 0.65rem;
 }
 
@@ -1306,6 +1549,61 @@ textarea {
   cursor: pointer;
 }
 
+.payment-challenge-releases,
+.payment-challenge-evidence:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+
+.payment-challenge-choice {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: start;
+  text-align: start;
+}
+
+.payment-challenge-choice[aria-pressed="true"] {
+  border-color: var(--ac);
+  box-shadow: inset 0 0 0 1px var(--ac);
+}
+
+.payment-challenge-evidence details {
+  min-inline-size: 0;
+  border: 1px solid var(--acd);
+  padding: 0.65rem;
+}
+
+.payment-challenge-evidence summary {
+  cursor: pointer;
+}
+
+.payment-recovery-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.payment-recovery-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+
+.payment-recovery-checks > div {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  border: 1px solid var(--acd);
+  padding: 0.75rem;
+}
+
+.payment-recovery-checks meter {
+  width: 100%;
+}
+
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
@@ -1467,8 +1765,6 @@ textarea {
 }
 
 .console-footer-inner {
-  max-inline-size: 1480px;
-  margin-inline: auto;
   padding: 18px 24px;
   display: flex;
   flex-wrap: wrap;
@@ -1545,6 +1841,23 @@ textarea {
   display: block;
 }
 
+@media (max-width: 760px), (max-height: 560px) {
+  body { padding-block-end: 0; }
+  .topbar { position: static; }
+  .topbar-inner { padding-block: 0.45rem; }
+  .topbar-left { gap: 0.25rem 0.75rem; }
+  .primary-nav { gap: 0.15rem 0.35rem; }
+  .nav-link { min-block-size: 32px; }
+  #th {
+    position: static;
+    transform: none;
+    align-self: center;
+    flex-wrap: wrap;
+    overflow: visible;
+    margin-block: 0.75rem;
+  }
+}
+
 /* ---- Native <dialog> Modals ---- */
 dialog {
   border: 1px solid var(--ac);
@@ -1562,6 +1875,8 @@ dialog:has(.dialog-surface-wide) {
 }
 
 dialog:modal {
+  max-block-size: calc(100dvh - 1rem);
+  overflow: auto;
   overscroll-behavior: contain;
 }
 
@@ -1580,6 +1895,7 @@ dialog::backdrop {
 }
 
 .dialog-header {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1636,6 +1952,7 @@ dialog::backdrop {
 }
 
 .dialog-actions {
+  flex-wrap: wrap;
   display: flex;
   justify-content: flex-end;
   gap: 0.5rem;
@@ -1789,7 +2106,7 @@ dialog::backdrop {
 .remediate-controls-grid {
   display: grid;
   gap: 0.75rem;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
 }
 
 .remediate-action-bar {

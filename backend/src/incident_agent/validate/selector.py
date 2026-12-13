@@ -541,9 +541,11 @@ def retrain_selection_model(
     model_path: str | Path | None = None,
     use_benchmark_history: bool = False,
     min_training_samples: int = 12,
+    extra_records: list[TestHistoryRecord] | None = None,
 ) -> ValidationRetrainResponse:
     """Retrain the Scikit-learn selection model from feedback history and optionally save via Joblib."""
     records = load_persisted_test_history(history_path=history_path, junit_dir=junit_dir)
+    records.extend(extra_records or [])
     if use_benchmark_history and len(records) < min_training_samples:
         records = [*records, *build_synthetic_training_history()]
 

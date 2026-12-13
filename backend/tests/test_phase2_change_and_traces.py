@@ -350,17 +350,17 @@ def test_kubernetes_collector_captures_rollout_history(monkeypatch):
     )
 
     class _FakeCoreV1:
-        def list_namespaced_pod(self, namespace):
+        def list_namespaced_pod(self, namespace, **kwargs):
             return SimpleNamespace(items=[])
 
-        def list_namespaced_event(self, namespace):
+        def list_namespaced_event(self, namespace, **kwargs):
             return SimpleNamespace(items=[])
 
     class _FakeAppsV1:
-        def list_namespaced_deployment(self, namespace):
+        def list_namespaced_deployment(self, namespace, **kwargs):
             return SimpleNamespace(items=[dep])
 
-        def list_namespaced_replica_set(self, namespace):
+        def list_namespaced_replica_set(self, namespace, **kwargs):
             return SimpleNamespace(items=[rs_old, rs_new])
 
     monkeypatch.setattr(kubernetes.config, "load_kube_config", lambda **kw: None)

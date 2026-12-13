@@ -401,6 +401,8 @@ def test_claim_level_evidence_mapping_rejects_unrelated_existing_citations():
     assert summary_map.verified_support_ids == []
     assert set(summary_map.weak_or_mismatch_ids) == {"ev_css", "ev_cpu"}
     assert rc.insufficient_evidence is True
+    assert rc.confidence < 0.5
+    assert rc.recommended_action.value == "investigate"
     assert rc.citation_audit is not None
     assert rc.citation_audit.weak_citations_count >= 2
     assert rc.citation_audit.unsupported_claims_count >= 1
@@ -409,6 +411,34 @@ def test_claim_level_evidence_mapping_rejects_unrelated_existing_citations():
     alt_map = next(m for m in rc.claim_mappings if m.claim_id == "hyp_2")
     assert alt_map.supported is True
     assert alt_map.verified_support_ids == ["ev_oom"]
+
+
+def test_counterevidence_checks_current_report_source_and_id():
+    evidence = [
+        Evidence(
+            id="ev_frontend",
+            source="github",
+            kind=EvidenceKind.DEPLOYMENT,
+            summary="Frontend was deployed after onset",
+            detail="[post_onset_unrelated] Deployed after onset.",
+        ),
+        Evidence(
+            id="ev_no_source",
+            source="",
+            summary="An unspecified report claimed a timeout",
+        ),
+    ]
+    root = parse_root_cause(
+        '{"summary":"Possible deployment regression",'
+        '"evidence_refs":["ev_no_source"],'
+        '"contradictory_evidence":['
+        '{"evidence_id":"ev_frontend","explanation":"Frontend deployed after onset"},'
+        '{"evidence_id":"ev_previous","explanation":"Prior incident evidence"}]}',
+        evidence=evidence,
+    )
+    assert not root.evidence_refs
+    assert set(root.unverified_refs) == {"ev_no_source", "ev_previous"}
+    assert [item.evidence_id for item in root.contradictory_evidence] == ["ev_frontend"]
 
 
 def test_claim_level_evidence_mapping_verifies_aligned_claims():

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import Settings, get_settings
@@ -58,14 +59,13 @@ class Collector(ABC):
                 anomalous_count=sum(1 for e in items if e.anomalous),
             )
 
-        if not self.available():
-            return [], CollectorOutcome(
-                source=self.name,
-                status=CollectorStatus.UNCONFIGURED,
-                error=f"{self.name} collector is not configured for live access.",
-            )
-
         try:
+            if not self.available():
+                return [], CollectorOutcome(
+                    source=self.name,
+                    status=CollectorStatus.UNCONFIGURED,
+                    error=f"{self.name} collector is not configured for live access.",
+                )
             items = self._normalize_items(self._collect_live(incident), incident, secrets)
         except Exception as exc:  # noqa: BLE001
             return [], CollectorOutcome(
@@ -94,8 +94,11 @@ class Collector(ABC):
     ) -> list[Evidence]:
         """Ensure every Evidence item records source, service, redacted payloads, and fingerprint."""
         for ev in items:
-            if not ev.source:
-                ev.source = self.name
+            ev.source = self.name
+            if ev.timestamp.tzinfo is None:
+                ev.timestamp = ev.timestamp.replace(tzinfo=timezone.utc)
+            else:
+                ev.timestamp = ev.timestamp.astimezone(timezone.utc)
             if not ev.service:
                 raw_svc = None
                 if isinstance(ev.raw, dict):
@@ -115,6 +118,32 @@ class Collector(ABC):
                     detail=ev.detail,
                 )
         return items
+
+    def _incident_window(self, incident: Incident) -> tuple[datetime, datetime]:
+        end = datetime.now(timezone.utc)
+        if incident.incident_timestamp is not None:
+            end = min(end, incident.reference_time + timedelta(minutes=5))
+        # Keep the requested history relative to onset rather than shifting it forward.
+        start = min(end, incident.reference_time) - timedelta(minutes=self._lookback_minutes)
+        return start, end
+
+    @staticmethod
+    def _source_time(value: object, units_per_second: int | None = None) -> dict[str, Any]:
+        """Return evidence fields for a valid timestamp supplied by the source."""
+        try:
+            if units_per_second is not None:
+                timestamp = datetime.fromtimestamp(float(str(value)) / units_per_second, timezone.utc)
+            elif isinstance(value, datetime):
+                timestamp = value
+            elif isinstance(value, str):
+                timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            else:
+                return {}
+        except (ValueError, OverflowError, OSError):
+            return {}
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        return {"timestamp": timestamp.astimezone(timezone.utc), "timestamp_origin": "source"}
 
     def _http_get(
         self,
@@ -163,5 +192,5 @@ class Collector(ABC):
         raise NotImplementedError
 
     def _collect_live(self, incident: Incident) -> list[Evidence]:
-        """Collect real evidence. Default: no live support -> mock."""
-        return self._mock(incident)
+        """Collect real evidence when implemented for this integration."""
+        raise NotImplementedError(f"{self.name} does not implement live collection.")

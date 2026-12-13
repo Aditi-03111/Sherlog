@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import PlainTextResponse
 
 from ..agent import run_investigation
 from ..collectors import build_collectors
 from ..config import get_settings
 from ..eval.benchmark import run_benchmark_comparison
-from ..eval.fault_injection import SCENARIOS, evaluate_scenario
+from ..eval.fault_injection import SCENARIOS, evaluate_payment_challenge, evaluate_scenario
+from ..eval.payment_demo import DEGRADED_POOL_SIZE, HEALTHY_POOL_SIZE, measure_checkout
 from ..models import (
     ApprovalRequest,
     EvalRunRequest,
@@ -18,6 +19,7 @@ from ..models import (
     GitChangeSummary,
     Incident,
     InvestigateRequest,
+    PaymentDemoRecovery,
     RemediationDecisionRequest,
     RemediationExecuteRequest,
     RemediationPlan,
@@ -39,8 +41,13 @@ from ..remediate import (
     record_remediation_decision,
 )
 from ..reporting import report_to_markdown
-from ..security import emit_audit_event, require_api_auth
-from ..store import get_store
+from ..security import (
+    collect_runtime_secrets,
+    emit_audit_event,
+    redact_value,
+    require_api_auth,
+)
+from ..store import ReportStoreUnavailable, get_store
 from ..validate import (
     TestSelectionService,
     analyze_git_changes,
@@ -54,12 +61,18 @@ router = APIRouter()
 
 
 @router.get("/health", tags=["system"])
-def health() -> dict:
+def health(response: Response) -> dict:
     settings = get_settings()
     collectors = build_collectors(settings)
     store = get_store()
+    try:
+        store.check_database()
+        status = "ok"
+    except ReportStoreUnavailable:
+        response.status_code = 503
+        status = "degraded"
     return {
-        "status": "ok",
+        "status": status,
         "app": settings.app_name,
         "app_env": settings.app_env,
         "auth_enabled": bool(settings.api_auth_token),
@@ -68,7 +81,7 @@ def health() -> dict:
         "configured_llm_provider": settings.llm_provider,
         "provider_issue": settings.provider_issue(),
         "storage_backend": store.backend_name(),
-        "storage_error": store.storage_error,
+        "storage_error": store.health_error(),
         "collectors_available": {c.name: c.available() for c in collectors},
     }
 
@@ -82,14 +95,7 @@ def health() -> dict:
 def investigate(req: InvestigateRequest) -> Report:
     """Run a full incident investigation and return a root-cause report."""
     settings = get_settings()
-    incident = Incident(
-        title=req.title,
-        description=req.description,
-        severity=req.severity,
-        service=req.service,
-        namespace=req.namespace,
-        labels=req.labels,
-    )
+    incident = Incident.model_validate(redact_value(req.model_dump(), collect_runtime_secrets(settings)))
     report = run_investigation(incident, settings=settings)
     get_store().save(report)
     emit_audit_event(
@@ -203,6 +209,27 @@ def list_eval_scenarios() -> list[EvalScenarioInfo]:
         )
         for s in SCENARIOS.values()
     ]
+
+
+@router.post(
+    "/eval/payment-demo",
+    response_model=Report,
+    tags=["evaluation"],
+    dependencies=[Depends(require_api_auth)],
+)
+def start_payment_demo() -> Report:
+    """Start a local checkout incident and record its failure under burst load."""
+    store = get_store()
+    store.check_database()
+    baseline = measure_checkout(HEALTHY_POOL_SIZE)
+    degraded = measure_checkout(DEGRADED_POOL_SIZE)
+    settings = get_settings().model_copy(update={"llm_provider": "mock"})
+    report = evaluate_payment_challenge(settings).report
+    report.payment_demo_recovery = PaymentDemoRecovery(
+        status="degraded", before=degraded, healthy_baseline=baseline
+    )
+    store.save(report)
+    return report
 
 
 @router.post(
@@ -346,6 +373,8 @@ def validate_report_fix(
 
     validation = run_fix_validation(report, req=req, settings=settings)
     report.validation_report = validation
+    if report.remediation_plan is not None:
+        build_or_refresh_remediation_plan(report)
     report.timeline.append(
         f"→ validate ({validation.status}): {validation.passed_count} passed, "
         f"{validation.failed_count} failed, {validation.incomplete_count} incomplete"

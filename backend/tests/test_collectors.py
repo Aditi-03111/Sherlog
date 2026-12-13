@@ -165,13 +165,13 @@ def test_kubernetes_live_collects_oomkill_logs_and_warning_events(
     )
 
     class _FakeCoreV1:
-        def list_namespaced_pod(self, namespace):
+        def list_namespaced_pod(self, namespace, **kwargs):
             return SimpleNamespace(items=[pod])
 
         def read_namespaced_pod_log(self, **kwargs):
             return "FATAL: allocating 2Gi buffer\nKilled"
 
-        def list_namespaced_event(self, namespace):
+        def list_namespaced_event(self, namespace, **kwargs):
             return SimpleNamespace(items=[warn_event])
 
     monkeypatch.setattr(kubernetes.config, "load_kube_config", lambda **kw: None)

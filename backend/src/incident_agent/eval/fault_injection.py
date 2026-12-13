@@ -12,7 +12,7 @@ import json
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +25,18 @@ from ..config import Settings, get_settings
 from ..llm.base import MockProvider
 from ..llm.gemini import GeminiProvider
 from ..models import CollectorStatus, Incident, RemediationType, Report, Severity
+from .payment_demo import DEGRADED_POOL_SIZE, HEALTHY_POOL_SIZE
+
+
+@dataclass(frozen=True)
+class FixtureDeployment:
+    id: int
+    sha: str
+    service: str
+    message: str
+    changed_file: str
+    patch: str
+    offset_minutes: float
 
 
 @dataclass(frozen=True)
@@ -56,6 +68,9 @@ class FaultScenario:
     ground_truth_blamed_change: bool = True
     expect_abstention: bool = False
     expected_relevant_tests: tuple[str, ...] = ()
+    extra_deployments: tuple[FixtureDeployment, ...] = ()
+    db_operation: str = "SELECT orders"
+    db_error_message: str | None = None
 
 
 def _build_scenarios() -> dict[str, FaultScenario]:
@@ -567,17 +582,27 @@ class FaultTelemetryServer:
     def __enter__(self) -> "FaultTelemetryServer":
         scenario = self.scenario
         now_dt = datetime.now(timezone.utc)
-        deploy_dt = now_dt + timedelta(minutes=scenario.deploy_offset_minutes)
-        commit_created_ts = (deploy_dt - timedelta(minutes=8)).isoformat()
-        commit_merged_ts = (deploy_dt - timedelta(minutes=2)).isoformat()
-        deployed_ts = deploy_dt.isoformat()
         start_us = int((now_dt - timedelta(minutes=2)).timestamp() * 1_000_000)
         affected_svc = scenario.github_affected_service or scenario.service
-        changed_file = scenario.github_changed_file or f"services/{affected_svc}/config.py"
-        patch = (
-            scenario.github_patch
-            or "@@ -1,2 +1,2 @@\n-CACHE_MB = 128\n+CACHE_MB = 512\n"
+        primary_deployment = FixtureDeployment(
+            id=412,
+            sha="a1b2c3d4e5f6",
+            service=affected_svc,
+            message=scenario.github_commit_msg,
+            changed_file=scenario.github_changed_file or f"services/{affected_svc}/config.py",
+            patch=scenario.github_patch or "@@ -1,2 +1,2 @@\n-CACHE_MB = 128\n+CACHE_MB = 512\n",
+            offset_minutes=scenario.deploy_offset_minutes,
         )
+        deployments = sorted(
+            (primary_deployment, *scenario.extra_deployments),
+            key=lambda deployment: deployment.offset_minutes,
+            reverse=True,
+        )
+        by_sha = {deployment.sha: deployment for deployment in deployments}
+        by_id = {str(deployment.id): deployment for deployment in deployments}
+
+        def timestamp(deployment: FixtureDeployment, minutes_before: int = 0) -> str:
+            return (now_dt + timedelta(minutes=deployment.offset_minutes - minutes_before)).isoformat()
 
         class _Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
@@ -615,7 +640,7 @@ class FaultTelemetryServer:
                         val = scenario.prometheus_values.get("cpu_usage")
                     elif "container_memory_working_set_bytes" in promql:
                         val = scenario.prometheus_values.get("memory_working_set_mb")
-                    result = [{"value": [1733090000, val]}] if val is not None else []
+                    result = [{"value": [start_us / 1_000_000, val]}] if val is not None else []
                     self._send_json(200, {"status": "success", "data": {"result": result}})
                     return
 
@@ -633,7 +658,7 @@ class FaultTelemetryServer:
 
                 if path == "/loki/loki/api/v1/query_range":
                     values = [
-                        [str(1733090000000000000 + i), line]
+                        [str(start_us * 1000 + i), line]
                         for i, line in enumerate(scenario.loki_lines)
                     ]
                     self._send_json(
@@ -643,7 +668,12 @@ class FaultTelemetryServer:
                     return
 
                 if path == "/jenkins/api/json":
-                    self._send_json(200, {"jobs": scenario.jenkins_jobs})
+                    jobs = [
+                        {**job, "lastBuild": {"timestamp": int(now_dt.timestamp() * 1000), **job["lastBuild"]}}
+                        if job.get("lastBuild") else job
+                        for job in scenario.jenkins_jobs
+                    ]
+                    self._send_json(200, {"jobs": jobs})
                     return
 
                 if path == "/jaeger/api/traces":
@@ -651,6 +681,12 @@ class FaultTelemetryServer:
                     is_db = "pool" in scenario.name or "db" in scenario.name or "payment" in scenario.name
                     span_dur_us = 6_400_000 if is_db else 820_000
                     db_dur_us = 6_310_000 if is_db else 42_000
+                    db_tags = [
+                        {"key": "db.system", "value": "postgresql"},
+                        {"key": "error", "value": is_db},
+                    ]
+                    if scenario.db_error_message:
+                        db_tags.append({"key": "error.message", "value": scenario.db_error_message})
                     self._send_json(
                         200,
                         {
@@ -686,14 +722,11 @@ class FaultTelemetryServer:
                                         {
                                             "traceID": trace_id,
                                             "spanID": "sp_db_3",
-                                            "operationName": "SELECT orders",
+                                            "operationName": scenario.db_operation,
                                             "processID": "p3",
                                             "startTime": start_us + 15_000,
                                             "duration": db_dur_us,
-                                            "tags": [
-                                                {"key": "db.system", "value": "postgresql"},
-                                                {"key": "error", "value": is_db},
-                                            ],
+                                            "tags": db_tags,
                                             "references": [{"refType": "CHILD_OF", "spanID": "sp_svc_2"}],
                                         },
                                     ],
@@ -708,32 +741,33 @@ class FaultTelemetryServer:
                         200,
                         [
                             {
-                                "sha": "a1b2c3d4e5f6",
+                                "sha": deployment.sha,
                                 "commit": {
-                                    "message": scenario.github_commit_msg,
-                                    "author": {"date": commit_created_ts},
-                                    "committer": {"date": commit_created_ts},
+                                    "message": deployment.message,
+                                    "author": {"date": timestamp(deployment, minutes_before=8)},
+                                    "committer": {"date": timestamp(deployment, minutes_before=8)},
                                 },
                             }
+                            for deployment in deployments
                         ],
                     )
                     return
 
-                if path.startswith("/github/repos/") and "/commits/" in path and path.endswith("/pulls"):
-                    self._send_json(
-                        200,
-                        [{"number": 412, "merged_at": commit_merged_ts}],
-                    )
-                    return
-
                 if path.startswith("/github/repos/") and "/commits/" in path:
-                    self._send_json(
-                        200,
-                        {
-                            "sha": "a1b2c3d4e5f6",
-                            "files": [{"filename": changed_file, "patch": patch}],
-                        },
-                    )
+                    sha = path.split("/commits/", 1)[1].split("/", 1)[0]
+                    deployment = by_sha.get(sha)
+                    if deployment is None:
+                        self._send_json(404, {"error": "unknown commit"})
+                    elif path.endswith("/pulls"):
+                        self._send_json(200, [{
+                            "number": deployment.id,
+                            "merged_at": timestamp(deployment, minutes_before=2),
+                        }])
+                    else:
+                        self._send_json(200, {
+                            "sha": deployment.sha,
+                            "files": [{"filename": deployment.changed_file, "patch": deployment.patch}],
+                        })
                     return
 
                 if path.startswith("/github/repos/") and path.endswith("/deployments"):
@@ -741,21 +775,24 @@ class FaultTelemetryServer:
                         200,
                         [
                             {
-                                "id": 412,
-                                "sha": "a1b2c3d4e5f6",
+                                "id": deployment.id,
+                                "sha": deployment.sha,
                                 "environment": scenario.namespace,
-                                "created_at": deployed_ts,
-                                "payload": {"service": affected_svc},
+                                "created_at": timestamp(deployment),
+                                "payload": {"service": deployment.service},
                             }
+                            for deployment in deployments
                         ],
                     )
                     return
 
                 if path.startswith("/github/repos/") and "/deployments/" in path and path.endswith("/statuses"):
-                    self._send_json(
-                        200,
-                        [{"state": "success", "created_at": deployed_ts}],
-                    )
+                    deploy_id = path.split("/deployments/", 1)[1].split("/", 1)[0]
+                    deployment = by_id.get(deploy_id)
+                    if deployment is None:
+                        self._send_json(404, {"error": "unknown deployment"})
+                    else:
+                        self._send_json(200, [{"state": "success", "created_at": timestamp(deployment)}])
                     return
 
                 if path == f"/api/v1/namespaces/{scenario.namespace}/pods":
@@ -905,12 +942,52 @@ def evaluate_scenario(
     fresh_scenarios = _build_scenarios()
     if scenario_name not in fresh_scenarios:
         raise ValueError(f"Unknown scenario '{scenario_name}'. Available: {list(fresh_scenarios)}")
+    return _evaluate_fixture(
+        fresh_scenarios[scenario_name], settings or get_settings(),
+        allow_heuristic_baseline=allow_heuristic_baseline,
+    )
 
-    scenario = fresh_scenarios[scenario_name]
-    base = settings or get_settings()
 
+def evaluate_payment_challenge(settings: Settings) -> EvalResult:
+    """Run the database-pool incident with a newer competing deployment."""
+    scenario = replace(
+        _build_scenarios()["db-pool-latency"],
+        title="Checkout payments failing during a sale",
+        description="High checkout traffic coincides with failed payments and downstream database connection timeouts.",
+        github_commit_msg=f"api: reduce SQLALCHEMY_POOL_SIZE from {HEALTHY_POOL_SIZE} to {DEGRADED_POOL_SIZE}",
+        github_patch=(
+            f"@@ -1 +1 @@\n-SQLALCHEMY_POOL_SIZE = {HEALTHY_POOL_SIZE}\n"
+            f"+SQLALCHEMY_POOL_SIZE = {DEGRADED_POOL_SIZE}\n"
+        ),
+        loki_lines=[
+            f"QueuePool limit of size {DEGRADED_POOL_SIZE} reached: database connection timed out",
+            "Checkout payment failed while acquiring a database connection; downstream request timed out",
+        ],
+        db_operation="db.pool.acquire",
+        db_error_message="Timed out acquiring a database pool connection",
+        extra_deployments=(
+            FixtureDeployment(
+                id=413,
+                sha="b2c3d4e5f6a7",
+                service="frontend",
+                message="frontend: update sale banner copy",
+                changed_file="services/frontend/sale-banner.html",
+                patch="@@ -1 +1 @@\n-<p>Weekend deals</p>\n+<p>Flash sale</p>\n",
+                offset_minutes=-3,
+            ),
+        ),
+    )
+    return _evaluate_fixture(scenario, settings)
+
+
+def _evaluate_fixture(
+    scenario: FaultScenario,
+    settings: Settings,
+    *,
+    allow_heuristic_baseline: bool = False,
+) -> EvalResult:
     with FaultTelemetryServer(scenario) as srv:
-        live_settings = srv.build_live_settings(base)
+        live_settings = srv.build_live_settings(settings)
         if scenario.simulate_llm_error:
             live_settings = live_settings.model_copy(
                 update={
@@ -943,6 +1020,7 @@ def evaluate_scenario(
         else:
             report = run_investigation(incident, settings=live_settings, use_langgraph=True)
 
+    report.data_origin = "demo"
     live_count = sum(1 for c in report.collector_statuses if c.status == CollectorStatus.LIVE)
     valid_cites = len(report.root_cause.evidence_refs)
     unverified_cites = len(report.root_cause.unverified_refs)

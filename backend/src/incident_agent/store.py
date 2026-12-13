@@ -7,11 +7,16 @@ reports and pagination listings persist across process restarts.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from threading import Lock
 from typing import Optional
 
 from .config import Settings, get_settings
 from .models import Report
+
+
+class ReportStoreUnavailable(RuntimeError):
+    """The configured authoritative report store could not serve the request."""
 
 
 class ReportStore:
@@ -22,15 +27,45 @@ class ReportStore:
         self._mem: dict[str, Report] = {}
         self._lock = Lock()
         self._redis = None
+        self._redis_error = OSError
         self._engine = None
         self._table = None
         self.storage_error: Optional[str] = None
+        self._database_error = False
 
         if self.settings.database_url:
             try:
-                from sqlalchemy import Column, MetaData, String, Table, Text, create_engine
+                self._initialize_database()
+            except ReportStoreUnavailable:
+                pass
 
-                engine = create_engine(self.settings.database_url, future=True)
+        if self.settings.redis_url:
+            try:
+                import redis  # lazy
+
+                self._redis_error = redis.exceptions.RedisError
+                self._redis = redis.Redis.from_url(
+                    self.settings.redis_url, decode_responses=True,
+                    socket_connect_timeout=2, socket_timeout=2,
+                )
+                self._redis.ping()
+            except Exception:  # noqa: BLE001 - fall back to memory/db
+                if self.storage_error is None:
+                    self.storage_error = "Redis initialization failed."
+                self._redis = None
+
+    def _initialize_database(self) -> None:
+        with self._lock:
+            if self._engine is not None:
+                return
+            engine = None
+            try:
+                from sqlalchemy import Column, MetaData, String, Table, Text, create_engine
+                from sqlalchemy.engine import make_url
+
+                url = make_url(self.settings.database_url)
+                connect_args = {"connect_timeout": 3} if url.get_backend_name() == "postgresql" else {}
+                engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
                 metadata = MetaData()
                 table = Table(
                     "incident_reports",
@@ -40,28 +75,38 @@ class ReportStore:
                     Column("payload", Text, nullable=False),
                 )
                 metadata.create_all(engine)
-                self._engine = engine
-                self._table = table
-            except Exception as exc:  # noqa: BLE001 - surface error and fall back
-                self.storage_error = f"database init failed: {exc}"
-                self._engine = None
-                self._table = None
+            except Exception as exc:  # startup errors include missing optional drivers
+                if engine is not None:
+                    engine.dispose()
+                self._database_error = True
+                raise ReportStoreUnavailable("Report database unavailable.") from exc
+            self._engine = engine
+            self._table = table
+            self._database_error = False
 
-        if self.settings.redis_url:
-            try:
-                import redis  # lazy
+    @contextmanager
+    def _database(self, *, write: bool = False):
+        self._initialize_database()
+        from sqlalchemy.exc import SQLAlchemyError
 
-                self._redis = redis.Redis.from_url(
-                    self.settings.redis_url, decode_responses=True
-                )
-                self._redis.ping()
-            except Exception as exc:  # noqa: BLE001 - fall back to memory/db
-                if self.storage_error is None:
-                    self.storage_error = f"redis init failed: {exc}"
-                self._redis = None
+        try:
+            with (self._engine.begin() if write else self._engine.connect()) as connection:
+                yield connection
+        except SQLAlchemyError as exc:
+            self._database_error = True
+            raise ReportStoreUnavailable("Report database unavailable.") from exc
+        self._database_error = False
+
+    def check_database(self) -> None:
+        if self.settings.database_url:
+            with self._database() as connection:
+                connection.execute(self._table.select().limit(1)).first()
+
+    def health_error(self) -> str | None:
+        return "Report database unavailable." if self._database_error else self.storage_error
 
     def backend_name(self) -> str:
-        if self._engine is not None:
+        if self.settings.database_url:
             return "sql"
         if self._redis is not None:
             return "redis"
@@ -73,10 +118,10 @@ class ReportStore:
     def save(self, report: Report) -> None:
         payload = report.model_dump_json()
 
-        if self._engine is not None and self._table is not None:
+        if self.settings.database_url:
             from sqlalchemy import select
 
-            with self._engine.begin() as conn:
+            with self._database(write=True) as conn:
                 exists = conn.execute(
                     select(self._table.c.id).where(self._table.c.id == report.id)
                 ).first()
@@ -99,33 +144,39 @@ class ReportStore:
                     )
 
         if self._redis is not None:
-            self._redis.set(self._key(report.id), payload)
-            if hasattr(self._redis, "zadd"):
-                self._redis.zadd(
-                    self._REDIS_INDEX_KEY,
-                    {report.id: report.generated_at.timestamp()},
-                )
+            try:
+                if self.settings.database_url:
+                    with self._redis.pipeline() as pipeline:
+                        pipeline.set(self._key(report.id), payload)
+                        pipeline.zadd(self._REDIS_INDEX_KEY, {report.id: report.generated_at.timestamp()})
+                        pipeline.execute()
+                    self.storage_error = None
+                else:
+                    self._redis.set(self._key(report.id), payload)
+                    if hasattr(self._redis, "zadd"):
+                        self._redis.zadd(self._REDIS_INDEX_KEY, {report.id: report.generated_at.timestamp()})
+            except self._redis_error as exc:
+                if not self.settings.database_url:
+                    raise ReportStoreUnavailable("Report cache unavailable.") from exc
+                self.storage_error = "Redis report mirror unavailable."
 
-        with self._lock:
-            self._mem[report.id] = report
+        if not self.settings.database_url:
+            with self._lock:
+                self._mem[report.id] = report
 
     def get(self, report_id: str) -> Optional[Report]:
-        with self._lock:
-            if report_id in self._mem:
-                return self._mem[report_id]
-
-        if self._engine is not None and self._table is not None:
+        if self.settings.database_url:
             from sqlalchemy import select
 
-            with self._engine.connect() as conn:
+            with self._database() as conn:
                 row = conn.execute(
                     select(self._table.c.payload).where(self._table.c.id == report_id)
                 ).first()
-            if row is not None:
-                report = Report.model_validate_json(row[0])
-                with self._lock:
-                    self._mem[report_id] = report
-                return report
+            return Report.model_validate_json(row[0]) if row is not None else None
+
+        with self._lock:
+            if report_id in self._mem:
+                return self._mem[report_id]
 
         if self._redis is not None:
             data = self._redis.get(self._key(report_id))
@@ -137,10 +188,10 @@ class ReportStore:
         return None
 
     def list_ids(self) -> list[str]:
-        if self._engine is not None and self._table is not None:
+        if self.settings.database_url:
             from sqlalchemy import desc, select
 
-            with self._engine.connect() as conn:
+            with self._database() as conn:
                 rows = conn.execute(
                     select(self._table.c.id).order_by(desc(self._table.c.generated_at))
                 ).all()
@@ -154,10 +205,10 @@ class ReportStore:
 
     def list_reports(self, limit: int = 20, offset: int = 0) -> tuple[list[Report], int]:
         """Return a page of stored reports, newest first, plus the total count."""
-        if self._engine is not None and self._table is not None:
+        if self.settings.database_url:
             from sqlalchemy import desc, func, select
 
-            with self._engine.connect() as conn:
+            with self._database() as conn:
                 total = int(
                     conn.execute(select(func.count()).select_from(self._table)).scalar_one()
                 )

@@ -157,16 +157,18 @@ class ServiceDependencyGraph:
 
 
 def _resolve_incident_onset(incident: Incident, evidence: list[Evidence]) -> datetime:
+    if incident.incident_timestamp is not None:
+        return incident.reference_time
     explicit = _parse_dt((incident.labels or {}).get("incident_onset_at"))
     if explicit is not None:
         return explicit
 
-    onset = incident.created_at
-    if onset.tzinfo is None:
-        onset = onset.replace(tzinfo=timezone.utc)
+    onset = incident.reference_time
 
     for ev in evidence:
-        if ev.source == "alertmanager" and ev.anomalous:
+        if ev.source == "alertmanager" and ev.anomalous and (
+            not incident.service or ev.service == incident.service
+        ):
             starts_at = _parse_dt((ev.raw or {}).get("startsAt"))
             if starts_at is not None and (onset - starts_at).total_seconds() > 5.0:
                 onset = starts_at
@@ -358,7 +360,7 @@ def correlate_changes(
             unconfirmed_commits.append(change_id)
         else:
             delta_min = (onset - deployed_at).total_seconds() / 60.0
-            if delta_min < -0.5:
+            if delta_min < 0:
                 temporal_relation = "post_onset"
                 classification = "post_onset_unrelated"
                 score = 0.05
@@ -392,12 +394,12 @@ def correlate_changes(
                     )
                     innocent_deployments.append(change_id)
                 elif service_relation == "direct":
-                    classification = "likely_culprit"
-                    score = round(min(0.98, 0.78 + 0.07 * len(support)), 2)
+                    classification = "likely_culprit" if support else "pre_onset_no_telemetry"
+                    score = round(min(0.98, 0.78 + 0.07 * len(support)), 2) if support else 0.3
                     explanation = (
                         f"Deployed {round(max(0.0, delta_min), 1)}m before onset directly to "
                         f"suspected service '{suspected_service}'"
-                        + (f" with telemetry match ({'; '.join(support[:2])})." if support else ".")
+                        + (f" with telemetry match ({'; '.join(support[:2])})." if support else ", with no corroborating fault telemetry.")
                     )
                 else:
                     classification = (
@@ -433,6 +435,7 @@ def correlate_changes(
             ChangeRecord(
                 change_id=change_id,
                 source=ev.source,
+                evidence_id=ev.id,
                 commit_sha=str(commit_sha) if commit_sha else None,
                 deployment_id=str(deployment_id) if deployment_id else None,
                 rollout_revision=str(rollout_rev) if rollout_rev else None,

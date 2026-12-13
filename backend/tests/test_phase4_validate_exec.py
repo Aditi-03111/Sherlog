@@ -10,14 +10,18 @@ from incident_agent.agent import run_investigation
 from incident_agent.config import Settings
 from incident_agent.main import create_app
 from incident_agent.models import (
+    CandidateTest,
     SelectedTest,
+    TestCaseResult,
     ValidateReportRequest,
 )
 from incident_agent.validate import (
     IsolatedTestRunner,
+    TestSelectionService,
     generate_proposed_fix,
     run_fix_validation,
 )
+from incident_agent.validate.pipeline import compute_before_after_comparison
 
 
 def test_isolated_runner_rejects_arbitrary_commands_and_traversal():
@@ -63,6 +67,48 @@ def test_isolated_runner_executes_real_pytest_in_sandbox(monkeypatch):
     assert len(results) >= 2
     assert all(r.status == "passed" for r in results)
     assert all(r.duration_ms >= 0.0 for r in results)
+    assert {r.selected_test_id for r in results} == {target.test_id}
+
+
+def test_comparison_does_not_treat_new_cases_or_timeouts_as_regressions():
+    baseline = [
+        TestCaseResult(test_id="same", status="failed"),
+        TestCaseResult(test_id="interrupted", status="passed"),
+    ]
+    after = [
+        TestCaseResult(test_id="same", status="passed"),
+        TestCaseResult(test_id="interrupted", status="timeout"),
+        TestCaseResult(test_id="new", status="passed"),
+    ]
+    comparison = compute_before_after_comparison(baseline, after, baseline_source="previous_run")
+    assert comparison.matched_test_count == 1
+    assert comparison.uncompared_count == 2
+    assert comparison.newly_passing == ["same"]
+    assert comparison.newly_failing == []
+
+
+def test_runner_requires_conclusive_junit_results(monkeypatch):
+    monkeypatch.setattr(
+        "incident_agent.validate.runner.subprocess.run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], returncode=0),
+    )
+    results, _ = IsolatedTestRunner().execute_selected([SelectedTest(
+        test_id="backend/tests/test_reporting.py",
+        target="backend/tests/test_reporting.py",
+        relevance_score=0.95,
+    )])
+    assert [result.status for result in results] == ["incomplete"]
+
+
+def test_validate_cli_propagates_failed_execution(monkeypatch, capsys):
+    from incident_agent.validate.cli import main
+
+    monkeypatch.setattr(
+        IsolatedTestRunner, "execute_selected",
+        lambda self, tests: ([TestCaseResult(test_id=tests[0].test_id, status="failed")], {}),
+    )
+    assert main(["git-select", "--base-ref", "HEAD~1", "--max-tests", "1", "--execute"]) == 1
+    assert "Workspace checks: FAIL" in capsys.readouterr().out
 
 
 def test_isolated_runner_handles_timeout_cleanly(monkeypatch):
@@ -196,6 +242,12 @@ def test_before_after_fix_comparison_evidence_links_and_validate_cli(sample_inci
 
     settings = Settings(mock_mode=True, llm_provider="mock")
     report = run_investigation(sample_incident, settings, use_langgraph=False)
+    candidate = CandidateTest(
+        test_id="backend/tests/test_api.py",
+        target="backend/tests/test_api.py",
+        services=["api"],
+    )
+    selector = TestSelectionService(test_catalog=[candidate])
 
     # First validation run simulates pre-fix failing test
     class _PreFixRunner(IsolatedTestRunner):
@@ -213,7 +265,7 @@ def test_before_after_fix_comparison_evidence_links_and_validate_cli(sample_inci
                 {"sandbox_mode": "isolated_temp_subprocess"},
             )
 
-    before_val = run_fix_validation(report, runner=_PreFixRunner())
+    before_val = run_fix_validation(report, runner=_PreFixRunner(), selection_service=selector)
     report.validation_report = before_val
     assert before_val.linked_evidence_refs == report.root_cause.evidence_refs
     assert before_val.linked_hypothesis == report.root_cause.summary
@@ -237,11 +289,13 @@ def test_before_after_fix_comparison_evidence_links_and_validate_cli(sample_inci
         report,
         req=ValidateReportRequest(git_base_ref="HEAD~1"),
         runner=_PostFixRunner(),
+        selection_service=selector,
     )
     assert after_val.git_change_summary is not None
     assert after_val.before_after_comparison is not None
     cmp = after_val.before_after_comparison
     assert cmp.before_failed == 1 and cmp.after_passed == 1 and cmp.after_failed == 0
+    assert cmp.matched_test_count == 1 and cmp.uncompared_count == 0
     assert after_val.test_results[0].test_id in cmp.newly_passing
     assert cmp.duration_delta_ms == -160.0
 

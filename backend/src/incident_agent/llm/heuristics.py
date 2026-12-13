@@ -142,6 +142,12 @@ def heuristic_root_cause(
 
     # ---- Decision tree (ordered by specificity) ----
     if has_recent_deploy and (db_signal or latency_signal):
+        suspect = next(
+            (change for change in change_attribution.changes
+             if change.change_id == change_attribution.suspected_change_id),
+            None,
+        ) if change_attribution else None
+        pool_change = suspect.pool_size_change() if suspect and db_signal else None
         deploy_refs = [
             e.id for e in anomalies if e.kind == EvidenceKind.DEPLOYMENT
         ]
@@ -165,6 +171,9 @@ def heuristic_root_cause(
             deploy_refs = refs
         return _build(
             summary=(
+                f"The deployment likely exhausted database connections by reducing the pool "
+                f"from {pool_change[0]} to {pool_change[1]}, consistent with checkout timeouts."
+                if pool_change and pool_change[1] < pool_change[0] else
                 "A recent deployment likely introduced a regression "
                 "(configuration or code change) that degraded the service."
             ),
@@ -215,14 +224,14 @@ def heuristic_root_cause(
 
     if has_ci_failure:
         return _build(
-            summary="A failing CI/CD pipeline likely shipped a broken artifact.",
-            confidence=0.7,
-            action=RemediationType.ROLLBACK,
+            summary="A CI/CD build failed. Its deployment and impact still need verification.",
+            confidence=0.4,
+            action=RemediationType.INVESTIGATE,
             detail=(
-                "Roll back to the last successful pipeline artifact and "
-                "block further promotion until the pipeline is green."
+                "Check the build record against deployment metadata and incident telemetry."
             ),
-            risk="Low — reverts to the last successful build.",
+            risk="Investigation only.",
+            insufficient=True,
         )
 
     if db_signal:

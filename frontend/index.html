@@ -13,11 +13,12 @@
     } catch (_) {}
   </script>
   <title>AEGIS — SRE Incident Workbench</title>
+  <meta name="application-name" content="AEGIS">
   <meta name="description" content="AEGIS (Veronica Protocol) — Evidence-grounded root-cause investigation, ML regression validation, and human-controlled remediation workbench.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=round2-validate-1">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -26,12 +27,13 @@
     <div class="topbar-inner">
       <div class="topbar-left">
         <a href="/" class="brand" id="brand-home-link">
-          <b>&gt;_</b> aegis
+          <b>&gt;_</b> AEGIS
         </a>
 
         <nav class="primary-nav" aria-label="Primary">
           <a href="/" id="nav-home" class="nav-link">[home]</a>
-          <a href="/ui" id="nav-console" class="nav-link" aria-current="page">[workbench]</a>
+          <a href="#workbench" id="nav-console" class="nav-link" aria-current="page">[workbench]</a>
+          <a href="#flow" id="nav-flow" class="nav-link">[flow]</a>
           <a href="/#workflow" class="nav-link">[workflow]</a>
           <a href="/#platform" class="nav-link">[modules]</a>
           <a href="/#modes" class="nav-link">[modes]</a>
@@ -44,6 +46,7 @@
           <span class="status-dot" aria-hidden="true"></span>
           <span id="health-text">Checking AEGIS…</span>
         </div>
+        <button id="api-auth-open" type="button" class="btn btn-secondary btn-sm" hidden>API access</button>
 
         <button
           id="theme-toggle"
@@ -103,7 +106,10 @@
           </div>
 
           <div class="eval-bench">
-            <span class="presets-label">Live fault-injection benchmark:</span>
+            <button type="button" id="start-payment-demo" class="btn btn-primary btn-sm">
+              Start Payment Incident Challenge
+            </button>
+            <span class="presets-label">Fault-injection benchmarks (demo data)</span>
             <div class="preset-chips">
               <button
                 type="button"
@@ -198,6 +204,11 @@
               </div>
             </div>
 
+            <div class="field">
+              <label for="incident-timestamp">Incident onset (optional)</label>
+              <input type="datetime-local" id="incident-timestamp" name="incident_timestamp" aria-describedby="incident-time-hint">
+              <span id="incident-time-hint" class="hint">Use your local time. Leave blank if the onset is unknown.</span>
+            </div>
             <div class="field">
               <label for="incident-description">Context / Description</label>
               <textarea
@@ -317,6 +328,7 @@
             <div class="report-header-top">
               <div class="report-badges" id="report-badges"></div>
               <div class="report-actions">
+                <a href="#flow" class="btn btn-secondary btn-sm">View Incident Flow</a>
                 <button type="button" id="open-approval-btn" class="btn btn-primary btn-sm">
                   Review &amp; Approve
                 </button>
@@ -329,12 +341,30 @@
               </div>
             </div>
 
-            <h2 id="report-title" class="report-title"></h2>
+            <h2 id="report-title" class="report-title" tabindex="-1"></h2>
             <p id="report-description" class="report-description" hidden></p>
 
             <dl class="report-meta" id="report-meta"></dl>
             <div id="provider-alert" class="form-feedback error provider-alert" role="alert" hidden></div>
           </header>
+
+          <section id="payment-challenge" class="panel" aria-labelledby="payment-challenge-title" hidden>
+            <h3 id="payment-challenge-title" tabindex="-1">Which release caused the checkout failures?</h3>
+            <p id="payment-challenge-impact" class="mono" hidden></p>
+            <p>Both releases went out before the alert. Pick one to reveal what AEGIS found.</p>
+            <div id="payment-challenge-releases" class="payment-challenge-releases"></div>
+            <p id="payment-challenge-feedback" role="status" hidden></p>
+            <div id="payment-challenge-evidence" class="payment-challenge-evidence" hidden></div>
+          </section>
+
+          <section id="payment-recovery" class="panel payment-recovery" aria-labelledby="payment-recovery-title" hidden>
+            <div class="payment-recovery-heading">
+              <h3 id="payment-recovery-title">Payment Recovery</h3>
+              <span id="payment-recovery-status" class="badge"></span>
+            </div>
+            <p>Isolated demo with local SQLite checkouts and fixture-based investigation telemetry.</p>
+            <div id="payment-recovery-checks" class="payment-recovery-checks"></div>
+          </section>
 
           <!-- Three Integrated Modules Switcher -->
           <div class="workbench-tabs" role="tablist" aria-label="AEGIS Workbench Modules">
@@ -404,7 +434,7 @@
                   <p id="rca-summary" class="rca-summary"></p>
                 </div>
                 <div class="confidence-box">
-                  <span class="confidence-label">Confidence</span>
+                  <span class="confidence-label">Hypothesis confidence</span>
                   <span id="rca-confidence-value" class="confidence-value">0%</span>
                   <progress id="rca-confidence-bar" max="100" value="0"></progress>
                 </div>
@@ -443,6 +473,11 @@
               <div id="unverified-refs-wrap" class="factors-wrap" hidden>
                 <h4>Rejected / Unverified Citations (Hallucination Audit)</h4>
                 <div id="rca-unverified-refs" class="cited-refs-list"></div>
+              </div>
+
+              <div id="contradictory-evidence-wrap" class="factors-wrap" hidden>
+                <h4>Contradictory Evidence</h4>
+                <ul id="rca-contradictory-evidence" class="factors-list"></ul>
               </div>
 
               <div id="claim-mappings-wrap" class="factors-wrap" hidden>
@@ -517,7 +552,8 @@
               <section class="panel" aria-labelledby="timeline-heading">
                 <span class="sec-eyebrow">// 01.5 — PIPELINE TRACE</span>
                 <h3 id="timeline-heading" class="section-heading">Investigation Timeline</h3>
-                <ol id="report-timeline" class="timeline-list"></ol>
+                <ol id="signal-timeline" class="timeline-list" aria-label="Timestamped incident signals" hidden></ol>
+                <ol id="report-timeline" class="timeline-list" aria-label="Investigation activity"></ol>
               </section>
 
               <section class="panel" aria-labelledby="similar-heading">
@@ -582,7 +618,7 @@
                 <div class="remediate-action-bar">
                   <label class="checkbox-inline">
                     <input type="checkbox" id="validate-use-history" checked>
-                    <span>Use ML history</span>
+                    <span>Include demo training samples</span>
                   </label>
                   <button type="button" id="retrain-ml-btn" class="btn btn-secondary btn-sm">
                     Retrain ML
@@ -602,12 +638,28 @@
 
               <div id="validate-content" hidden>
                 <div id="validate-summary-banner" class="validation-banner"></div>
+                <ul id="validate-warnings" class="uncertainty-list" hidden></ul>
+
+                <div class="factors-wrap">
+                  <h4>Proposed Fix</h4>
+                  <p id="validate-fix-title" class="rca-detail"></p>
+                  <details class="evidence-raw-details">
+                    <summary>Inspect proposed config diff</summary>
+                    <pre id="validate-fix-diff" class="diff-pre"></pre>
+                  </details>
+                </div>
+
+                <section id="validate-payment-comparison" class="factors-wrap" aria-labelledby="validate-payment-heading" hidden>
+                  <h4 id="validate-payment-heading">Compare Fixes Under the Same Checkout Load</h4>
+                  <p class="rca-detail">Each scenario uses a fresh SQLite workload. The frontend rollback control keeps the degraded pool size.</p>
+                  <div id="validate-payment-cases" class="payment-recovery-checks"></div>
+                </section>
 
                 <div class="rca-grid" style="margin-top:0.85rem">
                   <div class="rca-box">
                     <h4>Affected Services &amp; Linked Evidence</h4>
                     <div id="validate-services" class="chip-list"></div>
-                    <p id="validate-linked-evidence" class="rca-detail" style="margin-top:0.45rem"></p>
+                    <div id="validate-linked-evidence" class="cited-refs-list" style="margin-top:0.45rem"></div>
                   </div>
                   <div class="rca-box">
                     <h4>Selection Strategy &amp; Mode</h4>
@@ -635,7 +687,8 @@
                 </div>
 
                 <div class="factors-wrap">
-                  <h4>Isolated Test Execution Results</h4>
+                  <h4>Workspace Regression Checks</h4>
+                  <p class="rca-detail">These checks run against the current checkout. Proposed configuration is evaluated separately in the payment replay.</p>
                   <div class="table-wrapper">
                     <table class="evidence-table">
                       <thead>
@@ -758,6 +811,83 @@
         </article>
       </section>
     </div>
+
+    <section id="flow" class="flow-view" aria-labelledby="flow-title" hidden>
+      <header class="flow-header">
+        <div>
+          <h1 id="flow-title" tabindex="-1">How AEGIS works</h1>
+          <p id="flow-context">Open or run an incident in the Workbench to follow its progress here.</p>
+        </div>
+        <div id="flow-controls" class="flow-controls" hidden>
+          <button id="flow-pause" type="button" class="btn btn-ghost btn-sm">Pause animation</button>
+          <button id="flow-replay" type="button" class="btn btn-secondary btn-sm">Replay animation</button>
+        </div>
+      </header>
+
+      <ol id="flow-steps" class="flow-steps">
+        <li>
+          <span class="flow-marker" aria-hidden="true">01</span>
+          <div class="flow-card">
+            <h2>Submit an alert</h2>
+            <p>The incident title, severity, service, and namespace give AEGIS a starting point.</p>
+            <details class="flow-detail" name="flow-inspection">
+              <summary>See an example alert</summary>
+              <p>“Checkout returns 503s” → High severity · <code>checkout</code> service · <code>production</code> namespace.</p>
+            </details>
+          </div>
+        </li>
+        <li>
+          <span class="flow-marker" aria-hidden="true">02</span>
+          <div class="flow-card">
+            <h2>Collect evidence</h2>
+            <p>AEGIS gathers metrics, logs, traces, and deployment changes. Live mode queries configured sources. Mock mode uses sample data.</p>
+            <details class="flow-detail" name="flow-inspection">
+              <summary>See what collectors return</summary>
+              <p>Prometheus can show a rise in 5xx errors, Loki can show timeout logs, and Jaeger can identify a slow database call. The report records each collector’s status and assigns IDs to its findings.</p>
+            </details>
+          </div>
+        </li>
+        <li>
+          <span class="flow-marker" aria-hidden="true">03</span>
+          <div class="flow-card">
+            <h2>Diagnose the incident</h2>
+            <p>AEGIS correlates the findings and proposes a probable cause with links to the evidence.</p>
+            <p class="flow-retry">Low confidence? Look further back and collect evidence once more.</p>
+            <details class="flow-detail" name="flow-inspection">
+              <summary>See how evidence supports a diagnosis</summary>
+              <p>A rise in 5xx errors shows the service is failing. Timeout logs and slow database spans help narrow down where it is failing. AEGIS links those findings to its proposed cause so an engineer can review them.</p>
+            </details>
+          </div>
+        </li>
+        <li>
+          <span class="flow-marker" aria-hidden="true">04</span>
+          <div class="flow-card">
+            <h2>Validate a proposed fix</h2>
+            <p>When an engineer requests validation, AEGIS selects relevant regression tests and runs them in isolation.</p>
+            <details class="flow-detail" name="flow-inspection">
+              <summary>See what validation reports</summary>
+              <p>The report lists which tests ran, which passed or failed, and whether validation was incomplete. Passing tests give the engineer more evidence to review before rolling out a fix.</p>
+            </details>
+          </div>
+        </li>
+        <li>
+          <span class="flow-marker" aria-hidden="true">05</span>
+          <div class="flow-card">
+            <h2>Review and decide</h2>
+            <p>An engineer reviews the results, proposed change, and dry run.</p>
+            <div class="flow-decisions">
+              <div><h3>Approve</h3><p>Unlocks execution of an allowlisted demo action.</p></div>
+              <div><h3>Reject or leave pending</h3><p>Execution stays blocked.</p></div>
+            </div>
+            <details class="flow-detail" name="flow-inspection">
+              <summary>See what the approval records</summary>
+              <p>AEGIS records the operator, decision, time, and any audit note. The dry run shows what the proposed action would change.</p>
+            </details>
+          </div>
+        </li>
+      </ol>
+      <ol id="incident-flow-steps" class="flow-steps incident-flow-steps" aria-label="Incident progress" hidden></ol>
+    </section>
   </main>
 
   <footer class="console-footer">
@@ -782,6 +912,21 @@
     <button type="button" data-t="mono"><i style="background:#f2f2f2"></i>Mono</button>
     <button type="button" data-t="paper"><i style="border:1px solid #888"></i>Paper</button>
   </div>
+
+  <dialog id="api-auth-dialog" aria-labelledby="api-auth-heading">
+    <form id="api-auth-form" class="dialog-surface" method="dialog">
+      <h2 id="api-auth-heading">Connect to AEGIS</h2>
+      <div class="field">
+        <label for="api-auth-token">API access token</label>
+        <input id="api-auth-token" type="password" autocomplete="off" required>
+      </div>
+      <p id="api-auth-error" role="alert" hidden></p>
+      <div class="report-actions">
+        <button type="button" id="api-auth-cancel" class="btn btn-ghost btn-sm">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Connect</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Human-in-the-loop Approval Modal -->
   <dialog id="approval-dialog" closedby="any" aria-labelledby="approval-dialog-title">
@@ -851,6 +996,6 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=stage4-integration-1" defer></script>
 </body>
 </html>

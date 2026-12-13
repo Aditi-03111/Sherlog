@@ -148,7 +148,7 @@ class LLMProvider(ABC):
         try:
             raw = self.complete(SYSTEM_PROMPT, user)
             root = parse_root_cause(
-                raw, valid_evidence_ids=valid_ids, evidence=evidence
+                raw, valid_evidence_ids=valid_ids, evidence=evidence or None
             )
             if root.summary and root.summary != "Undetermined root cause":
                 return root

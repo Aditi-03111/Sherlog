@@ -85,12 +85,44 @@ aegis "Production API latency increased to 8 seconds" --service api --severity c
 aegis --serve
 ```
 
+### Round 2 Investigate demo
+
+1. Open `/ui` and select **Start Payment Incident Challenge**. The report badge identifies the telemetry as demo data.
+2. Compare the two releases and inspect the database trace and Git diff. The API release changes the pool from **100 to 10**. The later frontend release is listed under **Contradictory Evidence**.
+3. Follow a citation to its source finding and timestamp. Review the proposed rollback and the chronological signal timeline. Open the report again from **Recent Reports**.
+
+For a manual investigation, use the optional **Incident onset** field in the Workbench or send an ISO 8601 timestamp with a timezone as `incident_timestamp` to `POST /investigate`. Historical queries are available for Prometheus, Loki, and Jaeger. Alertmanager and Jenkins expose their current alert or build snapshots, with source timestamps when present.
+
+Set `MOCK_MODE=false`, `LLM_PROVIDER=gemini`, `GEMINI_API_KEY`, and the applicable collector URLs for a live investigation. When `API_AUTH_TOKEN` is configured, use **API access** in the Workbench to connect. Set `DATABASE_URL` to a PostgreSQL SQLAlchemy URL for persistent report history. The default in-memory history lasts for the running process.
+
+### Round 2 Validate demo
+
+1. Start the payment challenge, open **Aegis Validate**, and select **Run Fix Validation**.
+2. Open **Compare Fixes Under the Same Checkout Load**. The frontend rollback control keeps the pool at 10 connections, while the proposed fix restores the pool to 100. Each case replays the same three bursts in a fresh SQLite database.
+3. Inspect the proposed config diff and selected test reasons. The **Workspace Regression Checks** table reports tests run against the current code. The checkout comparison records a separate measurement of the proposed configuration. Both results are saved with the incident report.
+
 ### Testing & Linting
 
 ```bash
+python -m playwright install chromium
 python -m pytest -q
 python -m ruff check . ops/observability
 ```
+
+### Stage 4 integration verification
+
+Use a disposable Docker Compose project for the storage integration test. The Workbench and test runner run from the development environment with the existing dependencies and Chromium installed.
+
+```bash
+docker compose -p aegis-stage4 up -d --wait postgres redis
+export AEGIS_STAGE4_TEST_DATABASE_URL='postgresql+psycopg2://incident:incident@127.0.0.1:5432/incidents'
+export AEGIS_STAGE4_TEST_REDIS_URL='redis://127.0.0.1:6379/0'
+python -m pytest -q
+```
+
+The storage test reopens the saved report with fresh application instances between investigation, validation, approval, and execution, then checks the final PostgreSQL report and Redis mirror. SQLite runs the same HTTP workflow in the default suite. A configured PostgreSQL outage returns HTTP 503 for report operations and health checks.
+
+To demonstrate the three modules, start **Payment Incident Challenge** in the Workbench. Open **Aegis Validate** and run fix validation. Then open **Aegis Remediate**, preview the dry run, approve it with a reviewer name, and select **Execute**. The report records recovery at **90/90** successful checkouts. Running a new validation before execution requires a fresh human decision.
 
 ### Reproducible 10-Scenario Fault-Injection & Baseline Benchmark
 
@@ -123,5 +155,6 @@ See [docs/EVALUATION.md](docs/EVALUATION.md) for the complete 10-scenario evalua
 | `POST` | `/reports/{id}/remediation/decision` | Record explicit approve/reject decision with operator identity |
 | `POST` | `/reports/{id}/remediation/execute` | Execute allowlisted demo action (blocked unless approved) |
 | `GET` | `/eval/scenarios` | List all 10 fault-injection scenarios |
-| `POST` | `/eval/run` | Execute one fault-injection scenario in LIVE collector mode |
+| `POST` | `/eval/payment-demo` | Start the isolated Round 2 payment challenge |
+| `POST` | `/eval/run` | Run the collector clients against loopback demo fixtures |
 | `POST` | `/eval/benchmark` | Run 10-scenario AEGIS vs Naive baseline comparison |

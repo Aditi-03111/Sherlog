@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from ..models import Evidence, EvidenceKind, Incident, Severity
 from .base import Collector
 
@@ -49,9 +51,9 @@ class PrometheusCollector(Collector):
         base = self.settings.prometheus_url.rstrip("/")
         labels: list[str] = []
         if incident.service:
-            labels.append(f'service="{incident.service}"')
+            labels.append(f"service={json.dumps(incident.service, ensure_ascii=False)}")
         if incident.namespace:
-            labels.append(f'namespace="{incident.namespace}"')
+            labels.append(f"namespace={json.dumps(incident.namespace, ensure_ascii=False)}")
         label_str = ",".join(labels)
         selector = f"{{{label_str}}}" if label_str else ""
         err_labels = ['status=~"5.."', *labels]
@@ -76,9 +78,10 @@ class PrometheusCollector(Collector):
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
         with httpx.Client(timeout=timeout) as client:
             for metric, promql in queries.items():
-                resp = self._http_get(
-                    client, f"{base}/api/v1/query", params={"query": promql}
-                )
+                params = {"query": promql}
+                if incident.incident_timestamp is not None:
+                    params["time"] = self._incident_window(incident)[1].isoformat()
+                resp = self._http_get(client, f"{base}/api/v1/query", params=params)
                 result = resp.json().get("data", {}).get("result", [])
                 if not result:
                     evidence.append(
@@ -94,7 +97,7 @@ class PrometheusCollector(Collector):
                     )
                     continue
 
-                raw_val = result[0].get("value", [None, "nan"])[1]
+                sample_time, raw_val = result[0].get("value", [None, "nan"])
                 value = float(raw_val)
                 if math.isnan(value) or math.isinf(value):
                     evidence.append(
@@ -123,6 +126,7 @@ class PrometheusCollector(Collector):
                         severity=Severity.CRITICAL if anomalous else Severity.INFO,
                         anomalous=anomalous,
                         raw={"metric": metric, "value": value, "query": promql},
+                        **self._source_time(sample_time, 1),
                     )
                 )
         return evidence

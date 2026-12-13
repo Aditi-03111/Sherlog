@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from ..models import Evidence, EvidenceKind, Incident, Severity
 from .base import Collector
 
@@ -43,31 +45,41 @@ class LokiCollector(Collector):
 
         base = self.settings.loki_url.rstrip("/")
         service = incident.service or "api"
-        stream_labels = [f'app="{service}"']
+        stream_labels = [f"app={json.dumps(service, ensure_ascii=False)}"]
         if incident.namespace:
-            stream_labels.append(f'namespace="{incident.namespace}"')
+            stream_labels.append(f"namespace={json.dumps(incident.namespace, ensure_ascii=False)}")
         query = (
             "{" + ", ".join(stream_labels) + '} |~ "(?i)error|timeout|exception|oom|killed|panic"'
         )
         lookback = max(15, int(getattr(self, "_lookback_minutes", 15)))
         limit = 250 if lookback > 15 else 100
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
+        start, end = self._incident_window(incident)
         with httpx.Client(timeout=timeout) as client:
             resp = self._http_get(
                 client,
                 f"{base}/loki/api/v1/query_range",
-                params={"query": query, "limit": limit},
+                params={
+                    "query": query, "limit": limit,
+                    "start": str(round(start.timestamp() * 1_000_000_000)),
+                    "end": str(round(end.timestamp() * 1_000_000_000)),
+                },
             )
             streams = resp.json().get("data", {}).get("result", [])
 
         sample_lines: list[str] = []
+        latest = {}
         total = 0
         for stream in streams:
             values = stream.get("values", []) or []
             total += len(values)
             for entry in values:
-                if len(entry) >= 2 and len(sample_lines) < 5:
-                    sample_lines.append(str(entry[1])[:300])
+                if len(entry) >= 2:
+                    if len(sample_lines) < 5:
+                        sample_lines.append(str(entry[1])[:300])
+                    stamp = self._source_time(entry[0], 1_000_000_000)
+                    if stamp and (not latest or stamp["timestamp"] > latest["timestamp"]):
+                        latest = stamp
 
         detail = " | ".join(sample_lines) if sample_lines else None
         return [
@@ -84,5 +96,6 @@ class LokiCollector(Collector):
                     "query": query,
                     "sample_lines": sample_lines,
                 },
+                **latest,
             )
         ]

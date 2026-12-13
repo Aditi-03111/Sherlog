@@ -19,12 +19,16 @@ def report_to_markdown(report: Report) -> str:
     lines.append("")
     lines.append(f"- **Report ID:** `{report.id}`")
     lines.append(f"- **Generated:** {report.generated_at.isoformat()}")
-    lines.append(f"- **Mode:** {report.mode}")
+    lines.append(f"- **Data origin:** {report.data_origin or report.mode}")
+    if report.incident.incident_timestamp:
+        lines.append(f"- **Reported onset:** {incident.reference_time.isoformat()}")
     if report.duration_ms is not None:
         lines.append(f"- **Duration:** {report.duration_ms} ms")
     lines.append(f"- **Severity:** {incident.severity.value}")
     if incident.service:
         lines.append(f"- **Service:** {incident.service}")
+    if report.affected_services:
+        lines.append(f"- **Affected services:** {', '.join(report.affected_services)}")
     if incident.namespace:
         lines.append(f"- **Namespace:** {incident.namespace}")
     lines.append(
@@ -43,6 +47,9 @@ def report_to_markdown(report: Report) -> str:
 
     lines.append("## Timeline")
     lines.append("")
+    for event in report.signal_timeline:
+        ref = f" [`{event.evidence_id}`]" if event.evidence_id else ""
+        lines.append(f"- {event.timestamp.isoformat()} · {event.label}{ref}")
     if report.timeline:
         for entry in report.timeline:
             lines.append(f"- {entry}")
@@ -50,7 +57,7 @@ def report_to_markdown(report: Report) -> str:
         lines.append("_No timeline recorded._")
     lines.append("")
 
-    lines.append("## Root Cause")
+    lines.append("## Root Cause Hypotheses")
     lines.append("")
     lines.append(f"**{rc.summary}**")
     lines.append("")
@@ -112,6 +119,12 @@ def report_to_markdown(report: Report) -> str:
             lines.append(
                 f"- ({round(hyp.confidence * 100)}%) {hyp.statement} [evidence: {refs}]"
             )
+        lines.append("")
+
+    if rc.contradictory_evidence:
+        lines.extend(["### Contradictory Evidence", ""])
+        for entry in rc.contradictory_evidence:
+            lines.append(f"- `{entry.evidence_id}` · {entry.explanation}")
         lines.append("")
 
     if rc.uncertainty_notes or rc.insufficient_evidence:
@@ -200,11 +213,27 @@ def report_to_markdown(report: Report) -> str:
                 + (f" (`{vr.linked_change_id}`)" if vr.linked_change_id else "")
             )
         lines.append(
-            f"- **Results:** {vr.passed_count} passed, {vr.failed_count} failed, "
+            f"- **Workspace checks:** {vr.passed_count} passed, {vr.failed_count} failed, "
             f"{vr.skipped_count} skipped, {vr.incomplete_count} incomplete ({vr.total_duration_ms} ms)"
         )
         if vr.before_after_comparison:
-            lines.append(f"- **Before/After Fix Comparison:** {vr.before_after_comparison.summary}")
+            comparison = vr.before_after_comparison
+            source = "Supplied baseline" if comparison.baseline_source == "supplied" else "Previous run"
+            lines.append(f"- **{source}:** {comparison.summary}")
+        if vr.payment_checkout:
+            checkout = vr.payment_checkout
+            lines.append(f"- **Isolated payment replay:** {checkout.status.upper()}")
+            for label, check in (
+                ("During incident", checkout.before),
+                ("Frontend rollback control", checkout.frontend_rollback),
+                ("Restore database pool", checkout.after),
+            ):
+                if check:
+                    completed = sum(window.completed for window in check.windows)
+                    attempted = sum(window.attempted for window in check.windows)
+                    lines.append(f"  - {label} · {completed}/{attempted} successful checkouts")
+        for warning in vr.warnings:
+            lines.append(f"- {warning}")
         lines.append(f"- **Selection Mode:** {vr.selection.selection_mode}")
         lines.append(f"- **Caveat:** {vr.disclaimer}")
         lines.append("")

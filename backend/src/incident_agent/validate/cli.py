@@ -59,10 +59,21 @@ def main(argv: list[str] | None = None) -> int:
             runner = IsolatedTestRunner()
             results, _ = runner.execute_selected(selection.selected_tests)
 
+        execution_status = "not_run"
+        if args.execute:
+            if any(result.status == "failed" for result in results):
+                execution_status = "fail"
+            elif any(result.status in ("incomplete", "error", "rejected", "timeout") for result in results) or not any(
+                result.status == "passed" for result in results
+            ):
+                execution_status = "incomplete"
+            else:
+                execution_status = "pass"
         payload = {
             "git_diff": diff_summary.model_dump(mode="json"),
             "selection": selection.model_dump(mode="json"),
             "execution": [r.model_dump(mode="json") for r in results],
+            "execution_status": execution_status,
         }
         if args.json:
             print(json.dumps(payload, indent=2))
@@ -70,21 +81,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"AEGIS Validate ({selection.selection_mode}): {len(selection.selected_tests)} test(s) selected")
             for t in selection.selected_tests:
                 print(f"  #{t.priority_rank} {t.test_id} ({round(t.relevance_score * 100)}%)")
-        return 0
+            if args.execute:
+                print(f"Workspace checks: {execution_status.upper()}")
+        return {"fail": 1, "incomplete": 2}.get(execution_status, 0)
 
     if args.cmd == "retrain":
         hpath = args.history_path or settings.test_history_path
-        records = load_persisted_test_history(
-            history_path=hpath,
-            junit_dir=args.junit_dir or settings.junit_reports_dir,
-        )
-        if args.junit_file and Path(args.junit_file).is_file():
-            records.extend(parse_junit_history(args.junit_file))
+        records = parse_junit_history(Path(args.junit_file)) if args.junit_file else None
         res = retrain_selection_model(
             history_path=hpath,
             junit_dir=args.junit_dir or settings.junit_reports_dir,
             model_path=args.model_out or settings.test_model_path,
             use_benchmark_history=args.use_benchmark_history,
+            extra_records=records,
         )
         if args.json:
             print(json.dumps(res.model_dump(mode="json"), indent=2))

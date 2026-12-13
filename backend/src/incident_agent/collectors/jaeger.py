@@ -35,7 +35,7 @@ class JaegerTraceCollector(Collector):
 
     def _mock(self, incident: Incident) -> list[Evidence]:
         svc = incident.service or "api"
-        now = datetime.now(timezone.utc)
+        now = incident.reference_time
         trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
         spans = [
             {
@@ -101,6 +101,7 @@ class JaegerTraceCollector(Collector):
                     "max_db_latency_ms": 7980.0,
                     "spans": spans,
                 },
+                **self._source_time(now - timedelta(minutes=2)),
             )
         ]
 
@@ -111,12 +112,20 @@ class JaegerTraceCollector(Collector):
         service = incident.service or "api"
         lookback = f"{max(15, int(getattr(self, '_lookback_minutes', 15)))}m"
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
+        params = {"service": service, "limit": 20, "lookback": lookback}
+        if incident.incident_timestamp is not None:
+            start, end = self._incident_window(incident)
+            params = {
+                "service": service, "limit": 20,
+                "start": round(start.timestamp() * 1_000_000),
+                "end": round(end.timestamp() * 1_000_000),
+            }
 
         with httpx.Client(timeout=timeout) as client:
             resp = self._http_get(
                 client,
                 f"{base}/api/traces",
-                params={"service": service, "limit": 20, "lookback": lookback},
+                params=params,
             )
             payload = resp.json()
 
@@ -245,6 +254,7 @@ class JaegerTraceCollector(Collector):
                         "error": has_error,
                         "spans": parsed_spans,
                     },
+                    **self._source_time(min((span["start_time"] for span in parsed_spans if span["start_time"]), default=None)),
                 )
             )
         return evidence

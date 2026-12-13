@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Optional
 
+from ..eval.payment_demo import verify_payment_recovery
 from ..models import (
     RemediationAuditRecord,
     RemediationDecisionRequest,
@@ -45,10 +46,11 @@ class RemediationGateError(RuntimeError):
 class IsolatedDemoTarget:
     """Thread-safe isolated demo-environment state target (zero production mutation)."""
 
-    def __init__(self, state_path: Optional[str | Path] = None) -> None:
+    def __init__(self, state_path: Optional[str | Path] = None, *, initial_pool_size: int = 5) -> None:
         self._lock = Lock()
         self._state_path = Path(state_path) if state_path else None
         self._services: dict[str, dict[str, Any]] = {}
+        self._initial_pool_size = initial_pool_size
         self._load_state()
 
     def _load_state(self) -> None:
@@ -75,7 +77,7 @@ class IsolatedDemoTarget:
                 self._services[service] = {
                     "service": service,
                     "active_change": "current_faulty_release",
-                    "SQLALCHEMY_POOL_SIZE": 5,
+                    "SQLALCHEMY_POOL_SIZE": self._initial_pool_size,
                     "memory_limit": "256Mi",
                     "replicas": 2,
                     "restart_count": 0,
@@ -96,7 +98,7 @@ class IsolatedDemoTarget:
                 {
                     "service": service,
                     "active_change": "current_faulty_release",
-                    "SQLALCHEMY_POOL_SIZE": 5,
+                    "SQLALCHEMY_POOL_SIZE": self._initial_pool_size,
                     "memory_limit": "256Mi",
                     "replicas": 2,
                     "restart_count": 0,
@@ -156,10 +158,13 @@ def _validation_banner(report: Report) -> tuple[str, Optional[str]]:
             "Validation has not been executed yet. Run Aegis Validate before approving remediation.",
         )
     if vr.status == "fail":
+        checkout_note = " The isolated checkout check failed." if (
+            vr.payment_checkout and vr.payment_checkout.status == "fail"
+        ) else ""
         return (
             "fail",
             f"WARNING: Regression validation FAILED ({vr.failed_count} failed, "
-            f"{vr.passed_count} passed). Review failures before approving remediation.",
+            f"{vr.passed_count} passed).{checkout_note} Review failures before approving remediation.",
         )
     if vr.status == "incomplete":
         return (
@@ -208,9 +213,25 @@ def build_or_refresh_remediation_plan(report: Report) -> RemediationPlan:
     val_status, val_warning = _validation_banner(report)
     if report.remediation_plan is not None:
         plan = report.remediation_plan
+        if plan.execution_status == "executed":
+            return plan
         plan.validation_status = val_status  # type: ignore[assignment]
         plan.validation_warning = val_warning
         if report.validation_report is not None:
+            validation_id = report.validation_report.validation_id
+            if plan.approval_status == "approved" and plan.approved_validation_id != validation_id:
+                report.approved = False
+                plan.approval_status = "pending"
+                plan.approved_by = None
+                plan.approved_at = None
+                plan.approval_note = ""
+                plan.approved_validation_id = None
+                plan.execution_status = "not_executed"
+                plan.execution_outcome = None
+                plan.audit_records.append(RemediationAuditRecord(
+                    event="approval_invalidated", status="pending",
+                    details=f"Validation {validation_id} requires a fresh human decision.",
+                ))
             fix = report.validation_report.proposed_fix
             plan.before_config = fix.before_config
             plan.after_config = fix.after_config
@@ -225,6 +246,8 @@ def build_or_refresh_remediation_plan(report: Report) -> RemediationPlan:
     svc = fix.target_service or report.incident.service or "api"
     ns = fix.namespace or report.incident.namespace or "default"
     allowlisted = ALLOWLISTED_ACTIONS_BY_TYPE.get(fix.action_type)
+    if report.validation_report is not None:
+        report.approved = False
 
     plan = RemediationPlan(
         report_id=report.id,
@@ -291,6 +314,8 @@ def record_remediation_decision(
 ) -> RemediationPlan:
     """Record explicit human approval or rejection with operator identity and timestamp."""
     plan = build_or_refresh_remediation_plan(report)
+    if plan.execution_status == "executed":
+        raise RemediationGateError("A decision has already been executed for this report.")
     clean_actor = redact_secrets(req.approver)
     clean_note = redact_secrets(req.note)
 
@@ -318,6 +343,9 @@ def record_remediation_decision(
     plan.approval_status = "approved" if req.approved else "rejected"
     plan.approved_by = clean_actor
     plan.approved_at = now
+    plan.approved_validation_id = (
+        report.validation_report.validation_id if req.approved and report.validation_report is not None else None
+    )
     plan.approval_note = clean_note
     if not req.approved and plan.execution_status in ("not_executed", "dry_run_only"):
         plan.execution_status = "blocked_rejected"
@@ -363,6 +391,9 @@ def execute_remediation(
     plan = build_or_refresh_remediation_plan(report)
     if req.dry_run:
         return preview_dry_run(report, actor=req.actor)
+    payment_demo = report.payment_demo_recovery
+    if plan.execution_status == "executed":
+        return plan
 
     clean_actor = redact_secrets(req.actor)
 
@@ -414,12 +445,20 @@ def execute_remediation(
         emit_audit_event("remediation.execution_blocked", actor=clean_actor, target=report.id, details={"reason": "not_allowlisted"})
         raise RemediationGateError(msg)
 
-    target = demo_target or get_demo_target()
+    if payment_demo is not None:
+        if "SQLALCHEMY_POOL_SIZE" not in plan.after_config:
+            raise RemediationGateError("The payment demo fix must specify a DB pool size.")
+        target = IsolatedDemoTarget(initial_pool_size=payment_demo.before.pool_size)
+    else:
+        target = demo_target or get_demo_target()
     transition = target.apply_allowlisted_action(
         plan.allowlisted_action,
         plan.target_service,
         plan.after_config,
     )
+    if payment_demo is not None:
+        verify_payment_recovery(payment_demo, transition["after"]["SQLALCHEMY_POOL_SIZE"])
+
     now = datetime.now(timezone.utc)
     plan.execution_status = "executed"
     plan.executed_at = now
@@ -439,6 +478,8 @@ def execute_remediation(
     report.timeline.append(
         f"→ remediation executed ({plan.allowlisted_action}) in isolated demo by {clean_actor}"
     )
+    if payment_demo is not None:
+        report.timeline.append(f"→ payment recovery check: {payment_demo.status}")
     emit_audit_event(
         "remediation.executed",
         actor=clean_actor,

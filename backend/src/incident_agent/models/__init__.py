@@ -12,12 +12,13 @@ and the API layer:
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 
 def _utcnow() -> datetime:
@@ -94,7 +95,13 @@ class Incident(BaseModel):
     service: Optional[str] = None
     namespace: Optional[str] = None
     created_at: datetime = Field(default_factory=_utcnow)
+    incident_timestamp: Optional[AwareDatetime] = None
     labels: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def reference_time(self) -> datetime:
+        value = self.incident_timestamp or self.created_at
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 class Evidence(BaseModel):
@@ -110,6 +117,7 @@ class Evidence(BaseModel):
     severity: Severity = Severity.INFO
     anomalous: bool = False           # did the collector flag this as abnormal?
     timestamp: datetime = Field(default_factory=_utcnow)
+    timestamp_origin: Literal["source", "collected"] = "collected"
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -215,6 +223,7 @@ class ChangeRecord(BaseModel):
 
     change_id: str
     source: str
+    evidence_id: Optional[str] = None
     commit_sha: Optional[str] = None
     deployment_id: Optional[str] = None
     rollout_revision: Optional[str] = None
@@ -237,6 +246,17 @@ class ChangeRecord(BaseModel):
     classification: str = "unrelated"
     correlation_score: float = 0.0
     explanation: str = ""
+
+    def pool_size_change(self) -> tuple[int, int] | None:
+        """Extract the old and new pool size from a complete config diff."""
+        changes = {}
+        for line in self.config_changes:
+            match = re.search(r"(?:^|:\s*)([+-])\s*SQLALCHEMY_POOL_SIZE\s*=\s*([1-9][0-9]*)\s*$", line)
+            if match:
+                changes[match[1]] = int(match[2])
+        if changes.keys() == {"-", "+"}:
+            return changes["-"], changes["+"]
+        return None
 
 
 class ChangeAttributionReport(BaseModel):
@@ -376,6 +396,7 @@ class TestCaseResult(BaseModel):
     __test__ = False
 
     test_id: str
+    selected_test_id: Optional[str] = None
     runner: Literal["pytest", "playwright"] = "pytest"
     status: Literal["passed", "failed", "error", "skipped", "timeout", "incomplete", "rejected"]
     duration_ms: float = 0.0
@@ -406,6 +427,9 @@ class BeforeAfterFixComparison(BaseModel):
     newly_passing: list[str] = Field(default_factory=list)
     newly_failing: list[str] = Field(default_factory=list)
     unchanged: list[str] = Field(default_factory=list)
+    matched_test_count: int = 0
+    uncompared_count: int = 0
+    baseline_source: Optional[Literal["supplied", "previous_run"]] = None
     duration_delta_ms: float = 0.0
     summary: str = ""
 
@@ -424,6 +448,25 @@ class ValidationRetrainResponse(BaseModel):
     retrained_at: datetime = Field(default_factory=_utcnow)
 
 
+class PaymentLoadWindow(BaseModel):
+    attempted: int
+    completed: int
+    peak_connections: int
+
+
+class PaymentLoadCheck(BaseModel):
+    pool_size: int
+    windows: list[PaymentLoadWindow]
+
+
+class PaymentCheckoutValidation(BaseModel):
+    before: Optional[PaymentLoadCheck] = None
+    after: Optional[PaymentLoadCheck] = None
+    frontend_rollback: Optional[PaymentLoadCheck] = None
+    frontend_evidence_id: Optional[str] = None
+    status: Literal["pass", "fail", "incomplete"]
+
+
 class ValidationReport(BaseModel):
     """End-to-end Aegis Validate result linking diagnosis, test selection, and isolated runs."""
 
@@ -438,6 +481,8 @@ class ValidationReport(BaseModel):
     selection: TestSelectionResult
     test_results: list[TestCaseResult] = Field(default_factory=list)
     before_after_comparison: Optional[BeforeAfterFixComparison] = None
+    payment_checkout: Optional[PaymentCheckoutValidation] = None
+    warnings: list[str] = Field(default_factory=list)
     status: Literal["pass", "fail", "incomplete"] = "incomplete"
     passed_count: int = 0
     failed_count: int = 0
@@ -477,6 +522,7 @@ class RemediationAuditRecord(BaseModel):
         "plan_generated",
         "dry_run_previewed",
         "approved",
+        "approval_invalidated",
         "rejected",
         "executed",
         "execution_blocked",
@@ -507,6 +553,7 @@ class RemediationPlan(BaseModel):
     approval_status: Literal["pending", "approved", "rejected"] = "pending"
     approved_by: Optional[str] = None
     approved_at: Optional[datetime] = None
+    approved_validation_id: Optional[str] = None
     approval_note: str = ""
     execution_status: Literal[
         "not_executed",
@@ -538,10 +585,17 @@ class RemediationExecuteRequest(BaseModel):
     dry_run: bool = False
 
 
+class ContradictoryEvidence(BaseModel):
+    evidence_id: str
+    explanation: str = Field(min_length=1, max_length=1200)
+
+
 class RootCause(BaseModel):
     """The reasoning engine's conclusion."""
 
     summary: str
+    incident_summary: str = ""
+    affected_services: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0, default=0.0)
     contributing_factors: list[str] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
@@ -549,6 +603,7 @@ class RootCause(BaseModel):
     observed_facts: list[ObservedFact] = Field(default_factory=list)
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     alternative_hypotheses: list[Hypothesis] = Field(default_factory=list)
+    contradictory_evidence: list[ContradictoryEvidence] = Field(default_factory=list)
     uncertainty_notes: list[str] = Field(default_factory=list)
     insufficient_evidence: bool = False
     citation_audit: Optional[CitationAudit] = None
@@ -569,6 +624,19 @@ class SimilarIncident(BaseModel):
     recommended_action: RemediationType
 
 
+class PaymentDemoRecovery(BaseModel):
+    status: Literal["degraded", "recovered", "still_degraded", "inconclusive"]
+    before: PaymentLoadCheck
+    after: Optional[PaymentLoadCheck] = None
+    healthy_baseline: Optional[PaymentLoadCheck] = None
+
+
+class IncidentTimelineEntry(BaseModel):
+    timestamp: datetime
+    label: str
+    evidence_id: Optional[str] = None
+
+
 class Report(BaseModel):
     """The final incident report (agent output)."""
 
@@ -576,11 +644,15 @@ class Report(BaseModel):
     incident: Incident
     generated_at: datetime = Field(default_factory=_utcnow)
     mode: Literal["mock", "live"] = "mock"
+    data_origin: Optional[Literal["mock", "live", "demo"]] = None
+    incident_summary: str = ""
+    affected_services: list[str] = Field(default_factory=list)
     evidence: list[Evidence] = Field(default_factory=list)
     collector_statuses: list[CollectorOutcome] = Field(default_factory=list)
     root_cause: RootCause
     similar_incidents: list[SimilarIncident] = Field(default_factory=list)
     timeline: list[str] = Field(default_factory=list)
+    signal_timeline: list[IncidentTimelineEntry] = Field(default_factory=list)
     provider: str = "mock"           # which LLM produced the reasoning
     provider_status: Literal["ok", "mock", "error", "unconfigured"] = "mock"
     provider_error: Optional[str] = None
@@ -592,6 +664,7 @@ class Report(BaseModel):
     change_attribution: Optional[ChangeAttributionReport] = None
     validation_report: Optional[ValidationReport] = None
     remediation_plan: Optional[RemediationPlan] = None
+    payment_demo_recovery: Optional[PaymentDemoRecovery] = None
     duration_ms: Optional[int] = None
     approved: bool = False           # human-in-the-loop gate
 
@@ -602,12 +675,18 @@ class Report(BaseModel):
 # ---- API request / response envelopes ----
 
 class InvestigateRequest(BaseModel):
-    title: str = Field(..., description="Short alert/incident title")
-    description: str = Field("", description="Free-text details of the incident")
+    title: str = Field(..., min_length=3, max_length=240, description="Short alert/incident title")
+    description: str = Field("", max_length=8000, description="Free-text details of the incident")
     severity: Severity = Severity.HIGH
-    service: Optional[str] = None
-    namespace: Optional[str] = None
+    service: Optional[str] = Field(None, max_length=253)
+    namespace: Optional[str] = Field(None, max_length=253)
+    incident_timestamp: Optional[AwareDatetime] = Field(None, description="Incident onset with a timezone")
     labels: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("title", "description", "service", "namespace", mode="before")
+    @classmethod
+    def strip_input(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
 
 class ApprovalRequest(BaseModel):

@@ -22,13 +22,15 @@ from ..llm import build_llm
 from ..models import (
     CollectorOutcome,
     CollectorStatus,
+    ContradictoryEvidence,
     Evidence,
     Incident,
+    IncidentTimelineEntry,
     RemediationType,
     Report,
     RootCause,
 )
-from ..security import collect_runtime_secrets, redact_secrets
+from ..security import collect_runtime_secrets, redact_secrets, redact_value
 from ..store import get_store
 from .correlation import correlate_changes, load_configured_service_dependencies
 from .memory import find_similar_incidents
@@ -56,7 +58,7 @@ def plan_node(state: AgentState, settings: Settings) -> AgentState:
     incident: Incident = state["incident"]
     plan = make_plan(incident, settings)
     timeline = list(state.get("timeline", []))
-    timeline.append(f"{_fmt_ts(incident.created_at)} [ALERT] {incident.title}")
+    timeline.append(f"{_fmt_ts(incident.reference_time)} [ALERT] {incident.title}")
     return {
         **state,
         "plan": plan,
@@ -243,6 +245,7 @@ def reason_node(state: AgentState, settings: Settings) -> AgentState:
         evidence,
         **analyze_kwargs,
     )
+    root_cause = RootCause.model_validate(redact_value(root_cause.model_dump(), secrets))
     if provider_error:
         provider_error = redact_secrets(provider_error, secrets)
     error_kind = getattr(llm, "last_error_kind", None) if provider_status == "error" else None
@@ -364,15 +367,64 @@ def run_investigation(
     duration_ms = round((time.perf_counter() - started) * 1000)
     timeline = list(state.get("timeline", []))
     timeline.append(f"(orchestrator: {ran_with})")
+    evidence = state.get("evidence", [])
+    attribution = state.get("change_attribution")
+    trace = state.get("trace_summary")
+    root = state["root_cause"]
+    counterevidence = {entry.evidence_id: entry for entry in root.contradictory_evidence}
+    if attribution is not None:
+        for change in attribution.changes:
+            if change.evidence_id and change.classification in (
+                "innocent_unrelated_service", "post_onset_unrelated", "commit_not_deployed",
+            ):
+                counterevidence[change.evidence_id] = ContradictoryEvidence(
+                    evidence_id=change.evidence_id, explanation=change.explanation
+                )
+    root.contradictory_evidence = list(counterevidence.values())
+    services = dict.fromkeys(
+        svc for svc in (
+            incident.service,
+            *root.affected_services,
+            *(item.service for item in evidence if item.anomalous),
+            *(span.service_name for span in (trace.spans if trace else []) if span.error),
+        ) if svc
+    )
+    chronology = [IncidentTimelineEntry(
+        timestamp=attribution.incident_onset_at if attribution else incident.reference_time,
+        label="Incident onset",
+    )]
+    changes_by_evidence = {
+        chg.evidence_id: chg for chg in attribution.changes if chg.evidence_id
+    } if attribution else {}
+    for item in evidence:
+        if item.id in changes_by_evidence:
+            change = changes_by_evidence[item.id]
+            for label, stamp in (
+                ("Commit created", change.commit_created_at),
+                ("PR merged", change.commit_merged_at),
+                ("Deployment recorded", change.deployed_at),
+            ):
+                if stamp:
+                    chronology.append(IncidentTimelineEntry(
+                        timestamp=stamp, label=f"{label} · {change.message}", evidence_id=item.id,
+                    ))
+        elif item.timestamp_origin == "source":
+            chronology.append(IncidentTimelineEntry(
+                timestamp=item.timestamp, label=f"{item.source} · {item.summary}", evidence_id=item.id,
+            ))
 
     return Report(
         incident=incident,
         mode="mock" if settings.mock_mode else "live",
-        evidence=state.get("evidence", []),
+        data_origin="mock" if settings.mock_mode else "live",
+        incident_summary=incident.description or incident.title,
+        affected_services=list(services),
+        evidence=evidence,
         collector_statuses=state.get("collector_statuses", []),
-        root_cause=state["root_cause"],
+        root_cause=root,
         similar_incidents=state.get("similar_incidents", []),
         timeline=timeline,
+        signal_timeline=sorted(chronology, key=lambda event: event.timestamp),
         provider=state.get("provider", "mock"),
         provider_status=state.get("provider_status", "mock"),
         provider_error=state.get("provider_error"),

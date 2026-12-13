@@ -35,7 +35,7 @@ class JenkinsCollector(Collector):
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
         with httpx.Client(timeout=timeout, auth=auth) as client:
             resp = self._http_get(
-                client, f"{base}/api/json?tree=jobs[name,lastBuild[number,result]]"
+                client, f"{base}/api/json?tree=jobs[name,lastBuild[number,result,timestamp]]"
             )
             jobs = resp.json().get("jobs", [])
 
@@ -54,7 +54,8 @@ class JenkinsCollector(Collector):
                     ),
                     severity=Severity.HIGH if failed else Severity.INFO,
                     anomalous=failed,
-                    raw={"job": job.get("name"), "result": result},
+                    raw={"job": job.get("name"), "result": result, "build_timestamp_ms": last.get("timestamp")},
+                    **self._source_time(last.get("timestamp"), 1000),
                 )
             )
         return evidence

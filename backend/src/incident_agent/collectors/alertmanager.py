@@ -71,6 +71,11 @@ class AlertmanagerCollector(Collector):
             alertname = labels.get("alertname", "unknown")
             severity_label = labels.get("severity", "info").lower()
             target_svc = labels.get("service") or labels.get("app")
+            namespace = labels.get("namespace")
+            if incident.service and target_svc and target_svc != incident.service:
+                continue
+            if incident.namespace and namespace and namespace != incident.namespace:
+                continue
             service_match = bool(incident.service and target_svc == incident.service)
             firing = status == "active"
             anomalous = firing and severity_label in _ANOMALOUS_SEVERITIES
@@ -96,6 +101,7 @@ class AlertmanagerCollector(Collector):
                         "service_match": service_match,
                         "startsAt": alert.get("startsAt"),
                     },
+                    **self._source_time(alert.get("startsAt")),
                 )
             )
         evidence.sort(key=lambda e: (not e.raw.get("service_match"), not e.anomalous))

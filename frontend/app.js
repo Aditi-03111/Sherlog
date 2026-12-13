@@ -8,6 +8,9 @@
   // -------------------------------------------------------------------------
   const state = {
     currentReport: null,
+    apiToken: "",
+    validatingReportId: null,
+    executingReportId: null,
     activeTab: "investigate",
     reportsPage: { total: 0, limit: 20, offset: 0, items: [] },
     previewMode: "markdown", // "markdown" | "json"
@@ -54,6 +57,7 @@
   });
 
   function formatTimestamp(isoString) {
+    if (!isoString) return "";
     try {
       return dateFormatter.format(new Date(isoString));
     } catch (_) {
@@ -361,12 +365,17 @@
   // API Client
   // -------------------------------------------------------------------------
   async function apiFetch(url, options = {}) {
-    const resp = await fetch(url, options);
+    const headers = new Headers(options.headers);
+    if (state.apiToken) headers.set("Authorization", `Bearer ${state.apiToken}`);
+    const resp = await fetch(url, { ...options, headers });
     if (!resp.ok) {
       let msg = `Request failed (${resp.status})`;
       try {
         const body = await resp.json();
-        if (body.detail) msg = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+        if (typeof body.detail === "string") msg = body.detail;
+        else if (Array.isArray(body.detail)) {
+          msg = body.detail.map(({ loc, msg }) => `${loc.at(-1)} · ${msg}`).join("; ");
+        }
       } catch (_) {}
       throw new Error(msg);
     }
@@ -384,6 +393,7 @@
       const data = await apiFetch("/health");
       pill.classList.remove("is-offline");
       pill.classList.add("is-online");
+      $("#api-auth-open").hidden = !data.auth_enabled;
       const mode = data.mock_mode ? "Mock Mode" : "Live Mode";
       const issueNote = data.provider_issue ? " (unconfigured)" : "";
       text.textContent = `${mode} · ${data.llm_provider}${issueNote}`;
@@ -392,6 +402,39 @@
       pill.classList.add("is-offline");
       text.textContent = "Agent unreachable";
     }
+  }
+
+  function initApiAccess() {
+    const dialog = $("#api-auth-dialog");
+    const form = $("#api-auth-form");
+    const error = $("#api-auth-error");
+    const field = $("#api-auth-token");
+    $("#api-auth-open").addEventListener("click", () => {
+      error.hidden = true;
+      dialog.showModal();
+    });
+    $("#api-auth-cancel").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => form.reset());
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const previous = state.apiToken;
+      state.apiToken = field.value.trim();
+      const submit = form.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      try {
+        await apiFetch("/reports?limit=1");
+        dialog.close();
+        await loadReports(0);
+        const reportId = new URLSearchParams(window.location.search).get("report");
+        if (reportId) await selectReport(reportId);
+      } catch (err) {
+        state.apiToken = previous;
+        error.textContent = err.message;
+        error.hidden = false;
+      } finally {
+        submit.disabled = false;
+      }
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -440,7 +483,7 @@
           {
             type: "button",
             className: "history-item",
-            role: "listitem",
+            "aria-label": `Open report: ${item.incident_title}`,
             "aria-current": isCurrent ? "true" : "false",
           },
           [
@@ -457,8 +500,13 @@
             ]),
           ]
         );
-        btn.addEventListener("click", () => selectReport(item.id));
-        return btn;
+        btn.addEventListener("click", async () => {
+          if (await selectReport(item.id)) {
+            switchWorkbenchTab("investigate");
+            $("#report-title").focus();
+          }
+        });
+        return el("div", { role: "listitem" }, btn);
       });
       list.replaceChildren(...nodes);
     }
@@ -481,24 +529,52 @@
       const report = await apiFetch(`/reports/${encodeURIComponent(reportId)}`);
       renderReport(report);
       renderHistoryList();
+      return true;
     } catch (err) {
       showFormFeedback(`Could not load report ${reportId}: ${err.message}`, "error");
+      return false;
     }
   }
 
   // -------------------------------------------------------------------------
   // Render Full Incident Report
   // -------------------------------------------------------------------------
+  function citationButton(refId) {
+    const button = el("button", {
+      type: "button", className: "cite-chip",
+      textContent: `[${refId}]`, title: `Jump to evidence ${refId}`,
+    });
+    button.addEventListener("click", () => {
+      switchWorkbenchTab("investigate");
+      $("#evidence-source-filter").value = "all";
+      $("#evidence-anomalies-only").checked = false;
+      renderEvidenceTable();
+      const row = document.getElementById(`ev-row-${refId}`);
+      if (row) {
+        row.tabIndex = -1;
+        row.focus({ preventScroll: true });
+        row.classList.add("is-highlighted");
+        const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        row.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+        setTimeout(() => row.classList.remove("is-highlighted"), 2000);
+      }
+    });
+    return button;
+  }
+
   function renderReport(report) {
+    if (state.currentReport?.id !== report.id) $("#validate-progress").hidden = true;
     state.currentReport = report;
     $("#empty-state").hidden = true;
     $("#report-view").hidden = false;
 
     const inc = report.incident;
     const rc = report.root_cause;
+    renderPaymentChallenge(report);
+    renderPaymentRecovery(report.payment_demo_recovery);
 
     // Badges
-    const modeLabel = (report.mode || "mock").toUpperCase();
+    const origin = report.data_origin || (report.payment_demo_recovery ? "demo" : report.mode || "mock");
     const provStatus = report.provider_status || "mock";
     const provBadgeClass =
       provStatus === "error" || provStatus === "unconfigured"
@@ -509,8 +585,8 @@
       badgeForSeverity(inc.severity),
       badgeForApproval(report),
       el("span", {
-        className: report.mode === "live" ? "badge badge-info" : "badge badge-neutral",
-        textContent: `Mode: ${modeLabel}`,
+        className: origin === "live" ? "badge badge-info" : "badge badge-neutral",
+        textContent: origin === "demo" ? "DEMO DATA · Synthetic telemetry" : `Mode: ${origin.toUpperCase()}`,
       }),
       el("span", {
         className: provBadgeClass,
@@ -537,6 +613,8 @@
       metaItems.push(["Duration", `${report.duration_ms} ms`, true]);
     }
     if (inc.service) metaItems.push(["Service", inc.service, true]);
+    if (report.affected_services?.length) metaItems.push(["Affected services", report.affected_services.join(", "), true]);
+    if (inc.incident_timestamp) metaItems.push(["Incident onset", formatTimestamp(inc.incident_timestamp), false]);
     if (inc.namespace) metaItems.push(["Namespace", inc.namespace, true]);
     const labelEntries = Object.entries(inc.labels || {});
     if (labelEntries.length) {
@@ -653,31 +731,19 @@
     if (refs.length) {
       refsWrap.hidden = false;
       $("#rca-evidence-refs").replaceChildren(
-        ...refs.map((refId) => {
-          const btn = el("button", {
-            type: "button",
-            className: "cite-chip",
-            textContent: `[${refId}]`,
-            title: `Jump to evidence ${refId}`,
-          });
-          btn.addEventListener("click", () => {
-            switchWorkbenchTab("investigate");
-            $("#evidence-source-filter").value = "all";
-            $("#evidence-anomalies-only").checked = false;
-            renderEvidenceTable();
-            const targetRow = document.getElementById(`ev-row-${refId}`);
-            if (targetRow) {
-              targetRow.classList.add("is-highlighted");
-              targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
-              setTimeout(() => targetRow.classList.remove("is-highlighted"), 2000);
-            }
-          });
-          return btn;
-        })
+        ...refs.map(citationButton)
       );
     } else {
       refsWrap.hidden = true;
     }
+
+    const contradictions = rc.contradictory_evidence || [];
+    $("#contradictory-evidence-wrap").hidden = !contradictions.length;
+    $("#rca-contradictory-evidence").replaceChildren(
+      ...contradictions.map((entry) => el("li", {}, [
+        citationButton(entry.evidence_id), ` ${entry.explanation}`,
+      ]))
+    );
 
     // Rejected / Hallucinated refs
     const unverifiedWrap = $("#unverified-refs-wrap");
@@ -769,6 +835,13 @@
 
     // Timeline
     const timelineEl = $("#report-timeline");
+    const signalTimeline = $("#signal-timeline");
+    const signals = report.signal_timeline || [];
+    signalTimeline.hidden = !signals.length;
+    signalTimeline.replaceChildren(...signals.map((signal) => el("li", {}, [
+      `${formatTimestamp(signal.timestamp)} · ${signal.label} `,
+      signal.evidence_id ? citationButton(signal.evidence_id) : null,
+    ])));
     if (report.timeline && report.timeline.length) {
       timelineEl.replaceChildren(
         ...report.timeline.map((line) =>
@@ -837,6 +910,140 @@
     ensureRemediationLoaded(report);
   }
 
+  function renderPaymentChallenge(report) {
+    const panel = $("#payment-challenge");
+    if (!panel) return;
+    const attribution = report.change_attribution;
+    const releases = (attribution?.changes || [])
+      .filter((change) => change.source === "github" && change.deployed_at)
+      .sort((a, b) => Date.parse(a.deployed_at) - Date.parse(b.deployed_at));
+    panel.hidden = !report.payment_demo_recovery || releases.length < 2;
+    if (panel.hidden) {
+      delete panel.dataset.reportId;
+      return;
+    }
+    if (panel.dataset.reportId === report.id) return;
+    panel.dataset.reportId = report.id;
+
+    const choices = $("#payment-challenge-releases");
+    const impact = $("#payment-challenge-impact");
+    const { healthy_baseline: healthy, before: degraded } = report.payment_demo_recovery;
+    impact.hidden = !healthy;
+    if (healthy) {
+      const baseline = summarizeCheckoutLoad(healthy);
+      const fault = summarizeCheckoutLoad(degraded);
+      impact.textContent = `Successful checkouts · Healthy ${baseline.completed}/${baseline.attempted} → Incident ${fault.completed}/${fault.attempted}`;
+    }
+    const feedback = $("#payment-challenge-feedback");
+    const evidence = $("#payment-challenge-evidence");
+    const suspect = releases.find((release) => release.change_id === attribution.suspected_change_id);
+    const databaseSpan = (report.trace_summary?.spans || [])
+      .find((span) => span.operation_name === "db.pool.acquire" && span.error);
+    feedback.hidden = true;
+    evidence.hidden = true;
+    evidence.replaceChildren();
+
+    function releaseChoice(release) {
+      const beforeAlert = Math.round(
+        (Date.parse(attribution.incident_onset_at) - Date.parse(release.deployed_at)) / 60000
+      );
+      const service = release.affected_services.join(", ") || "Unknown service";
+      const button = el("button", {
+        className: "btn btn-secondary payment-challenge-choice",
+        type: "button",
+        "aria-pressed": "false",
+      }, [
+        el("strong", { textContent: service === "api" ? "API release" : `${service} release` }),
+        el("span", { className: "mono", textContent: `${beforeAlert} min before alert` }),
+      ]);
+      button.addEventListener("click", () => {
+        for (const choice of choices.querySelectorAll("button")) {
+          choice.setAttribute("aria-pressed", String(choice === button));
+        }
+        const excluded = attribution.innocent_deployments.includes(release.change_id);
+        const pool = report.payment_demo_recovery;
+        feedback.textContent = release === suspect
+          ? `The evidence points to this release. Its config cut the database pool from ${pool.healthy_baseline?.pool_size || 20} to ${pool.before.pool_size}.`
+          : excluded
+            ? "AEGIS ruled out this release. Its changed files and service are outside the failing database path."
+            : release.explanation;
+        feedback.hidden = false;
+        evidence.hidden = false;
+      });
+      return button;
+    }
+    choices.replaceChildren(...releases.map(releaseChoice));
+
+    function evidenceDetails(title, summary, detail) {
+      return el("details", {}, [
+        el("summary", { textContent: title }),
+        el("p", { textContent: summary }),
+        el("pre", { className: "diff-pre", textContent: detail }),
+      ]);
+    }
+    if (suspect?.code_diff) {
+      evidence.append(evidenceDetails("Inspect the database config diff", suspect.message, suspect.code_diff));
+    }
+    if (databaseSpan) {
+      evidence.append(evidenceDetails(
+        "Inspect the failed checkout trace",
+        `POST /checkout → ${databaseSpan.service_name} · ${databaseSpan.operation_name} · ${databaseSpan.duration_ms} ms`,
+        `${databaseSpan.error_message}\nSpan ${databaseSpan.span_id} · Trace ${databaseSpan.trace_id}`
+      ));
+    }
+    const decoy = releases.find((release) => attribution.innocent_deployments.includes(release.change_id));
+    if (decoy?.code_diff) {
+      evidence.append(evidenceDetails("Inspect the frontend diff", decoy.explanation, decoy.code_diff));
+    }
+  }
+
+  function summarizeCheckoutLoad(check) {
+    return {
+      attempted: check.windows.reduce((total, burst) => total + burst.attempted, 0),
+      completed: check.windows.reduce((total, burst) => total + burst.completed, 0),
+    };
+  }
+
+  function renderPaymentRecovery(recovery) {
+    const panel = $("#payment-recovery");
+    if (!panel) return;
+    panel.hidden = !recovery;
+    if (!recovery) return;
+
+    const labels = {
+      degraded: ["Degraded · awaiting fix", "badge-high"],
+      recovered: ["Recovered", "badge-ok"],
+      still_degraded: ["Still degraded", "badge-critical"],
+      inconclusive: ["Inconclusive", "badge-high"],
+    };
+    const [label, style] = labels[recovery.status];
+    const status = $("#payment-recovery-status");
+    status.textContent = label;
+    status.className = `badge ${style}`;
+
+    function checkCard(title, check) {
+      if (!check) {
+        const message = recovery.status === "inconclusive"
+          ? "The checkout check could not complete."
+          : "Measurements appear after an approved fix is executed.";
+        return el("div", {}, [el("h4", { textContent: title }), el("p", { textContent: message })]);
+      }
+      const { attempted, completed } = summarizeCheckoutLoad(check);
+      const peak = Math.max(...check.windows.map((burst) => burst.peak_connections));
+      return el("div", {}, [
+        el("h4", { textContent: title }),
+        el("strong", { textContent: `${completed}/${attempted} successful checkouts` }),
+        el("meter", { min: 0, max: attempted, value: completed, "aria-label": `${title} successful checkouts` }),
+        el("p", { textContent: `Peak pool usage ${peak}/${check.pool_size} · ${check.windows.length} bursts` }),
+      ]);
+    }
+
+    $("#payment-recovery-checks").replaceChildren(
+      checkCard("Before fix", recovery.before),
+      checkCard("After fix", recovery.after)
+    );
+  }
+
   function updateTabBadges(report) {
     const conf = Math.round((report.root_cause?.confidence || 0) * 100);
     $("#tab-badge-investigate").textContent = `${conf}% RCA`;
@@ -859,6 +1066,125 @@
     } else {
       remBadge.textContent = report.approved ? "APPROVED" : "PENDING";
     }
+    if (!$("#flow").hidden) renderIncidentFlow(report);
+  }
+
+  function renderIncidentFlow(report) {
+    const overview = $("#flow-steps");
+    const steps = $("#incident-flow-steps");
+    const replacingOverview = !overview.hidden && Boolean(report);
+    overview.hidden = Boolean(report);
+    steps.hidden = !report;
+    $("#flow-title").textContent = report ? "Incident Flow" : "How AEGIS works";
+    $("#flow-context").textContent = report
+      ? `${report.incident.title} · ${report.id}${report.payment_demo_recovery ? " · Isolated payment demo" : ""}`
+      : "Open or run an incident in the Workbench to follow its progress here.";
+    if (!report) return overview;
+
+    const facts = report.evidence || [];
+    const cause = report.root_cause;
+    const found = (cause.evidence_refs || []).map((id) => facts.find((item) => item.id === id)).filter(Boolean);
+    const trace = (report.trace_summary?.spans || []).find((span) => span.error && span.db_system)
+      || (report.trace_summary?.spans || []).find((span) => span.error);
+    const attribution = report.change_attribution;
+    const change = attribution?.changes.find((item) => item.change_id === attribution.suspected_change_id);
+    const plan = report.remediation_plan;
+    const validation = report.validation_report;
+    const checkout = validation?.payment_checkout;
+    const recovery = report.payment_demo_recovery;
+    const approval = plan?.approval_status || (report.approved ? "approved" : "pending");
+    const execution = plan?.execution_status || "not_executed";
+    const executed = execution === "executed";
+    const blocked = approval === "rejected" || execution === "failed" || execution === "blocked_not_allowlisted"
+      || (approval !== "approved" && execution === "blocked_not_approved");
+    const verified = recovery && recovery.status !== "degraded";
+    const diagnosisReady = !cause.insufficient_evidence && !report.provider_error && found.length > 0;
+    const decision = plan?.audit_records?.filter((entry) => ["approved", "rejected"].includes(entry.event)).at(-1);
+    const validating = state.validatingReportId === report.id;
+    const executing = state.executingReportId === report.id;
+    const checkoutSummary = (check) => {
+      if (!check) return "No checkout measurement";
+      const { attempted, completed } = summarizeCheckoutLoad(check);
+      return `${completed}/${attempted} successful checkouts across ${check.windows.length} bursts`;
+    };
+    const evidenceLine = (item) => `${item.source} · ${item.summary} (${item.id})`;
+    const stages = [
+      { id: "alert", title: "Alert received", inspection: "View alert details", status: "Recorded", tone: "ok", traversed: true,
+        lines: [`${report.incident.severity.toUpperCase()} · ${report.incident.service || "Service unspecified"} · ${formatTimestamp(report.generated_at)}`, report.incident.description] },
+      { id: "evidence", title: "Collect evidence", inspection: "View collected evidence", status: facts.length ? `${facts.length} findings` : "No findings",
+        tone: facts.length ? "ok" : "high", traversed: true,
+        lines: [
+          ...(trace ? [`Trace ${trace.trace_id} · ${trace.service_name} / ${trace.operation_name} · ${trace.duration_ms} ms${trace.error_message ? ` · ${trace.error_message}` : ""}`] : []),
+          ...(found.length ? found : facts).slice(0, 4).map(evidenceLine),
+        ] },
+      { id: "diagnosis", title: "Identify the root cause", inspection: "View diagnosis and diff", status: diagnosisReady ? "Hypothesis ready" : "Needs review",
+        tone: diagnosisReady ? "ok" : "high", traversed: true,
+        lines: [cause.summary, change?.message, report.provider_error], diff: change?.code_diff },
+      { id: "validation", title: "Run regression checks", inspection: "View regression results", status: validating ? "Running" : validation ? { pass: "Passed", fail: "Failed", incomplete: "Incomplete" }[validation.status] : "Not run",
+        tone: validating ? "info" : validation ? { pass: "ok", fail: "critical", incomplete: "high" }[validation.status] : "neutral",
+        traversed: Boolean(validation), action: ["validate", "Open Aegis Validate"],
+        lines: [
+          validation?.summary || "Run validation to see the results of the isolated checks.",
+          ...(checkout ? [`Before proposed fix · ${checkoutSummary(checkout.before)}`, `After proposed fix · ${checkoutSummary(checkout.after)}`] : []),
+          ...(checkout?.frontend_rollback ? [`Frontend rollback control · ${checkoutSummary(checkout.frontend_rollback)}`] : []),
+          validation?.before_after_comparison?.summary,
+          ...(validation?.test_results || []).slice(0, 4).map((test) => `${test.test_id} · ${test.status}`),
+        ] },
+      { id: "approval", title: "Human approval", inspection: "View approval record", status: { pending: "Awaiting decision", rejected: "Rejected", approved: "Approved" }[approval],
+        tone: { pending: "neutral", rejected: "critical", approved: "ok" }[approval],
+        traversed: approval !== "pending", action: ["remediate", "Open Aegis Remediate"],
+        lines: [plan?.title, plan?.approved_by ? `${plan.approved_by} · ${formatTimestamp(plan.approved_at)}` : "Waiting for an engineer’s decision.", decision?.details, decision ? `Audit record ${decision.audit_id}` : null, plan?.validation_warning],
+        diff: plan?.config_diff },
+      { id: "execution", title: "Apply approved fix", inspection: "View execution result", status: executing ? "Executing" : executed ? "Executed" : blocked ? "Blocked" : approval === "approved" ? (plan?.allowlisted_action ? "Ready to execute" : "Read-only plan") : "Waiting for approval",
+        tone: executing ? "info" : executed ? "ok" : blocked ? "critical" : "neutral", traversed: executed || blocked,
+        action: ["remediate", "Open Aegis Remediate"],
+        lines: [plan?.execution_outcome || "Execution starts when an operator runs the approved demo action."] },
+      { id: "recovery", title: "Verify recovery", inspection: "View recovery measurements", status: !recovery ? "Unavailable" : {
+        degraded: "Awaiting fix", recovered: "Recovered", still_degraded: "Still degraded", inconclusive: "Inconclusive",
+      }[recovery.status],
+        tone: verified ? { recovered: "ok", still_degraded: "critical", inconclusive: "high" }[recovery.status] : "neutral",
+        traversed: Boolean(verified),
+        lines: recovery
+          ? [`Before execution · ${checkoutSummary(recovery.before)}`, recovery.after ? `After execution · ${checkoutSummary(recovery.after)}` : "Recovery is checked after the fix runs in the isolated demo."]
+          : ["This report has no post-fix measurements. The payment challenge includes recovery checks."] },
+    ];
+
+    const current = validating ? "validation" : executing ? "execution"
+      : executed ? "recovery" : approval !== "pending" ? "execution" : validation ? "approval" : "validation";
+    const key = JSON.stringify([report.id, current, stages]);
+    if (steps.dataset.renderKey === key) return steps;
+    const open = steps.dataset.reportId === report.id
+      ? steps.querySelector("details[open]")?.closest("li").dataset.step
+      : null;
+    steps.dataset.renderKey = key;
+    steps.dataset.reportId = report.id;
+    steps.replaceChildren(...stages.map((stage, index) =>
+      el("li", {
+        "data-step": stage.id,
+        "data-traversed": stage.traversed ? "" : null,
+        "aria-current": stage.id === current ? "step" : null,
+      }, [
+        el("span", { className: "flow-marker", "aria-hidden": "true", textContent: String(index + 1).padStart(2, "0") }),
+        el("div", { className: "flow-card" }, [
+          el("div", { className: "flow-step-heading" }, [
+            el("h2", { textContent: stage.title }),
+            el("span", { className: `badge badge-${stage.tone}`, textContent: stage.status }),
+          ]),
+          el("details", { className: "flow-detail", name: "incident-flow-records", open: open === stage.id ? "" : null }, [
+            el("summary", { textContent: stage.inspection }),
+            el("ul", { className: "flow-records" }, stage.lines.filter(Boolean).map((line) => el("li", { textContent: line }))),
+            stage.diff ? el("pre", { className: "diff-pre", textContent: stage.diff }) : null,
+            stage.action ? el("a", { href: "#workbench", className: "btn btn-secondary btn-sm", "data-flow-tab": stage.action[0], textContent: stage.action[1] }) : null,
+          ]),
+        ]),
+      ])
+    ));
+    if (replacingOverview && overview.classList.contains("is-playing")) {
+      steps.classList.add("is-playing");
+      steps.classList.toggle("is-paused", overview.classList.contains("is-paused"));
+      $("#flow-pause").disabled = false;
+    }
+    return steps;
   }
 
   function switchWorkbenchTab(tabName) {
@@ -1037,6 +1363,34 @@
       val.status === "pass" ? "is-pass" : val.status === "fail" ? "is-fail" : "is-warn"
     }`;
     banner.textContent = val.summary;
+    const warnings = $("#validate-warnings");
+    warnings.hidden = !val.warnings?.length;
+    warnings.replaceChildren(...(val.warnings || []).map((message) => el("li", { textContent: message })));
+    $("#validate-fix-title").textContent = val.proposed_fix.title;
+    $("#validate-fix-diff").textContent = val.proposed_fix.config_diff || "No configuration diff available.";
+
+    const checkout = val.payment_checkout;
+    $("#validate-payment-comparison").hidden = !checkout;
+    if (checkout) {
+      const cases = [
+        ["During incident", checkout.before],
+        ...(checkout.frontend_evidence_id ? [["Rollback frontend", checkout.frontend_rollback, checkout.frontend_evidence_id]] : []),
+        ["Restore database pool", checkout.after],
+      ];
+      $("#validate-payment-cases").replaceChildren(...cases.map(([title, check, evidenceId]) => {
+        const totals = check && summarizeCheckoutLoad(check);
+        const label = totals ? `${totals.completed}/${totals.attempted} successful checkouts` : "Measurement unavailable";
+        return el("div", {}, [
+          el("h4", { textContent: title }),
+          el("strong", { textContent: label }),
+          totals ? el("meter", {
+            min: 0, max: totals.attempted, value: totals.completed, "aria-label": `${title} successful checkouts`,
+          }) : null,
+          check ? el("p", { className: "mono", textContent: `Pool size ${check.pool_size} · ${check.windows.length} bursts` }) : null,
+          evidenceId ? citationButton(evidenceId) : null,
+        ]);
+      }));
+    }
 
     $("#validate-services").replaceChildren(
       ...(val.affected_services || []).map((svc) =>
@@ -1047,9 +1401,10 @@
     const linkedEl = $("#validate-linked-evidence");
     if (linkedEl) {
       const evRefs = val.linked_evidence_refs || [];
-      linkedEl.textContent =
-        `Evidence: ${evRefs.length ? evRefs.join(", ") : "none"}` +
-        (val.linked_change_id ? ` · Change: ${val.linked_change_id}` : "");
+      linkedEl.replaceChildren(
+        el("span", { textContent: val.linked_change_id ? `Change ${val.linked_change_id}` : "Evidence" }),
+        ...(evRefs.length ? evRefs.map(citationButton) : [el("span", { textContent: "None linked" })])
+      );
     }
 
     const sel = val.selection || {};
@@ -1062,7 +1417,9 @@
     if (baEl) {
       if (val.before_after_comparison) {
         baEl.hidden = false;
-        baEl.textContent = `Before/After Fix: ${val.before_after_comparison.summary}`;
+        const comparison = val.before_after_comparison;
+        const baseline = comparison.baseline_source === "supplied" ? "Supplied baseline" : "Previous run";
+        baEl.textContent = `${baseline} · ${comparison.summary}`;
       } else {
         baEl.hidden = true;
         baEl.textContent = "";
@@ -1167,7 +1524,8 @@
     const canExecute =
       plan.approval_status === "approved" &&
       Boolean(plan.allowlisted_action) &&
-      plan.execution_status !== "executed";
+      plan.execution_status !== "executed" &&
+      state.executingReportId !== report.id;
     execBtn.disabled = !canExecute;
 
     if (plan.execution_outcome) {
@@ -1253,6 +1611,12 @@
       findingChildren.push(
         el("div", { className: "evidence-summary", textContent: item.summary })
       );
+      if (item.timestamp) {
+        findingChildren.push(el("div", {
+          className: "panel-hint mono",
+          textContent: `${item.timestamp_origin === "source" ? "Observed" : "Collected"} · ${formatTimestamp(item.timestamp)}`,
+        }));
+      }
 
       const hasRaw = item.raw && Object.keys(item.raw).length > 0;
       if (item.detail || hasRaw) {
@@ -1393,9 +1757,11 @@
       submitBtn.disabled = true;
       spinner.hidden = false;
       submitLabel.textContent = "Investigating…";
+      showFormFeedback("Collecting telemetry and checking the available evidence…", "info");
 
       try {
         const fd = new FormData(form);
+        const localOnset = fd.get("incident_timestamp");
         const payload = {
           title: String(fd.get("title") || "").trim(),
           description: String(fd.get("description") || "").trim(),
@@ -1403,6 +1769,7 @@
           service: String(fd.get("service") || "").trim() || null,
           namespace: String(fd.get("namespace") || "").trim() || null,
           labels: collectLabels(),
+          incident_timestamp: localOnset ? new Date(localOnset).toISOString() : null,
         };
 
         const report = await apiFetch("/investigate", {
@@ -1412,6 +1779,7 @@
         });
 
         renderReport(report);
+        switchWorkbenchTab("investigate");
         await loadReports(0);
         showFormFeedback(`Investigation complete (${report.id}).`, "success");
       } catch (err) {
@@ -1572,22 +1940,33 @@
   }
 
   function initEvalRunner() {
-    const buttons = Array.from(document.querySelectorAll(".chip-eval"));
+    const buttons = Array.from(document.querySelectorAll(".chip-eval, #start-payment-demo"));
     const summaryEl = $("#eval-metrics-summary");
     if (!buttons.length || !summaryEl) return;
 
     buttons.forEach((btn) => {
       btn.addEventListener("click", async () => {
         const scenario = btn.dataset.evalScenario;
-        if (!scenario) return;
+        const paymentDemo = btn.id === "start-payment-demo";
         buttons.forEach((b) => {
           b.disabled = true;
         });
         summaryEl.hidden = false;
-        summaryEl.textContent = `Running live fault-injection scenario '${scenario}'…`;
+        summaryEl.textContent = paymentDemo
+          ? "Starting the isolated payment incident and measuring checkout failures…"
+          : `Running synthetic fault-injection scenario '${scenario}'…`;
         clearFormFeedback();
 
         try {
+          if (paymentDemo) {
+            const report = await apiFetch("/eval/payment-demo", { method: "POST" });
+            summaryEl.textContent = "Payment incident started. Pick a release to reveal the evidence.";
+            renderReport(report);
+            switchWorkbenchTab("investigate");
+            $("#payment-challenge-title").focus();
+            await loadReports(0);
+            return;
+          }
           const res = await apiFetch("/eval/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1595,7 +1974,7 @@
           });
           const pct = Math.round((res.citation_precision || 0) * 100);
           summaryEl.textContent =
-            `${res.scenario}: ${res.live_collectors}/${res.total_collectors} live collectors · ` +
+            `${res.scenario}: ${res.live_collectors}/${res.total_collectors} collectors returned demo telemetry · ` +
             `${res.duration_ms} ms · citations ${pct}% (${res.valid_citations} valid, ` +
             `${res.unverified_citations} unverified) · action=${res.recommended_action.toUpperCase()} ` +
             `(${res.action_matched ? "matched" : "unmatched"}) · human gate=${res.human_gate_preserved ? "preserved" : "bypassed"}`;
@@ -1606,8 +1985,9 @@
             "success"
           );
         } catch (err) {
-          summaryEl.textContent = `Benchmark failed: ${err.message}`;
-          showFormFeedback(`Benchmark failed: ${err.message}`, "error");
+          const message = `${paymentDemo ? "Payment demo" : "Benchmark"} failed: ${err.message}`;
+          summaryEl.textContent = message;
+          showFormFeedback(message, "error");
         } finally {
           buttons.forEach((b) => {
             b.disabled = false;
@@ -1652,6 +2032,7 @@
       const report = state.currentReport;
       if (!report) return;
       const spinner = btn.querySelector(".btn-spinner");
+      state.validatingReportId = report.id;
       btn.disabled = true;
       if (spinner) spinner.hidden = false;
       label.textContent = "Validating…";
@@ -1673,17 +2054,17 @@
             }),
           }
         );
-        state.currentReport.validation_report = validation;
-        state.currentReport.remediation_plan = null;
-        renderValidationSection(state.currentReport);
-        await ensureRemediationLoaded(state.currentReport);
-        updateTabBadges(state.currentReport);
+        const stored = await apiFetch(`/reports/${encodeURIComponent(report.id)}`);
+        if (state.currentReport?.id !== report.id) return;
+        renderReport(stored);
         progress.className = `form-feedback ${validation.status === "pass" ? "success" : "error"}`;
         progress.textContent = validation.summary;
       } catch (err) {
         progress.className = "form-feedback error";
         progress.textContent = `Validation failed: ${err.message}`;
       } finally {
+        state.validatingReportId = null;
+        if (state.currentReport?.id === report.id) updateTabBadges(state.currentReport);
         btn.disabled = false;
         if (spinner) spinner.hidden = true;
         label.textContent = "Run Fix Validation";
@@ -1725,7 +2106,7 @@
       const note = ($("#remediate-note")?.value || "").trim();
       const ack = Boolean($("#remediate-ack-fail")?.checked);
       try {
-        const plan = await apiFetch(
+        await apiFetch(
           `/reports/${encodeURIComponent(report.id)}/remediation/decision`,
           {
             method: "POST",
@@ -1738,9 +2119,9 @@
             }),
           }
         );
-        state.currentReport.approved = approved;
-        state.currentReport.remediation_plan = plan;
-        renderReport(state.currentReport);
+        const stored = await apiFetch(`/reports/${encodeURIComponent(report.id)}`);
+        if (state.currentReport?.id !== report.id) return;
+        renderReport(stored);
         await loadReports(state.reportsPage.offset);
         showRemFeedback(
           `Decision recorded (${approved ? "APPROVED" : "REJECTED"}) by ${approver}.`,
@@ -1758,6 +2139,8 @@
       const report = state.currentReport;
       if (!report) return;
       const actor = ($("#remediate-approver")?.value || "sre-operator").trim() || "sre-operator";
+      state.executingReportId = report.id;
+      $("#remediate-execute-btn").disabled = true;
       try {
         const plan = await apiFetch(
           `/reports/${encodeURIComponent(report.id)}/remediation/execute`,
@@ -1767,12 +2150,29 @@
             body: JSON.stringify({ actor, dry_run: false }),
           }
         );
-        state.currentReport.remediation_plan = plan;
+        if (state.currentReport?.id !== report.id) return;
+        report.remediation_plan = plan;
         renderRemediationSection(state.currentReport);
         updateTabBadges(state.currentReport);
         showRemFeedback("Allowlisted remediation executed in isolated demo environment.", "success");
+        if (report.payment_demo_recovery) {
+          try {
+            const updated = await apiFetch(`/reports/${encodeURIComponent(report.id)}`);
+            if (state.currentReport?.id === report.id) renderReport(updated);
+          } catch (err) {
+            if (state.currentReport?.id === report.id) {
+              showRemFeedback(`Fix applied. Reload the report to view recovery results. ${err.message}`, "error");
+            }
+          }
+        }
       } catch (err) {
         showRemFeedback(`Execution blocked: ${err.message}`, "error");
+      } finally {
+        state.executingReportId = null;
+        if (state.currentReport?.id === report.id) {
+          renderRemediationSection(state.currentReport);
+          updateTabBadges(state.currentReport);
+        }
       }
     });
   }
@@ -1780,12 +2180,81 @@
   // -------------------------------------------------------------------------
   // Boot
   // -------------------------------------------------------------------------
-  document.addEventListener("DOMContentLoaded", async () => {
+  function initFlowNavigation() {
     const consoleView = $("#console-view");
-    if (consoleView) consoleView.hidden = false;
-    const homeView = $("#home-view");
-    if (homeView) homeView.hidden = true;
+    const flowView = $("#flow");
+    const consoleLink = $("#nav-console");
+    const flowLink = $("#nav-flow");
+    const pauseButton = $("#flow-pause");
+    const visibleSteps = () => $("#incident-flow-steps").hidden ? $("#flow-steps") : $("#incident-flow-steps");
+    let workbenchTab = null;
 
+    function setPaused(paused) {
+      visibleSteps().classList.toggle("is-paused", paused);
+      pauseButton.textContent = paused ? "Resume animation" : "Pause animation";
+    }
+
+    function replayFlow() {
+      const flowSteps = renderIncidentFlow(state.currentReport);
+      flowSteps.classList.remove("is-playing");
+      setPaused(false);
+      pauseButton.disabled = false;
+      // Flush the cleared animation so replay starts at the first step.
+      void flowSteps.offsetWidth;
+      flowSteps.classList.add("is-playing");
+    }
+
+    function showView(focusHeading = false) {
+      const hash = window.location.hash;
+      const showHistory = hash === "#history-heading";
+      if (hash && hash !== "#flow" && hash !== "#workbench" && !showHistory) return;
+
+      const showFlow = hash === "#flow";
+      const changed = showFlow === flowView.hidden;
+      consoleView.hidden = showFlow;
+      flowView.hidden = !showFlow;
+      const currentLink = showFlow ? flowLink : consoleLink;
+      const otherLink = showFlow ? consoleLink : flowLink;
+      currentLink.setAttribute("aria-current", "page");
+      otherLink.removeAttribute("aria-current");
+
+      if (changed && showFlow) replayFlow();
+      if (changed && focusHeading) {
+        const tab = !showFlow && workbenchTab;
+        if (tab) switchWorkbenchTab(tab);
+        const target = tab ? $(`#tab-${tab}`) : showFlow ? $("#flow-title") : showHistory ? $("#history-heading") : $("#main-content");
+        workbenchTab = null;
+        target.focus({ preventScroll: true });
+        if (showHistory || tab) target.scrollIntoView({ block: "start" });
+        else window.scrollTo(0, 0);
+      }
+    }
+
+    $("#flow-replay").addEventListener("click", replayFlow);
+    pauseButton.addEventListener("click", () => {
+      setPaused(!visibleSteps().classList.contains("is-paused"));
+    });
+    flowView.addEventListener("click", (event) => {
+      const link = event.target.closest("[data-flow-tab]");
+      if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+        workbenchTab = link.dataset.flowTab;
+      }
+    });
+    flowView.addEventListener("animationend", (event) => {
+      const flowSteps = visibleSteps();
+      const rows = flowSteps.querySelectorAll(flowSteps.id === "incident-flow-steps" ? "[data-traversed]" : ":scope > li");
+      if (event.animationName === "flow-highlight" && event.target === Array.from(rows).at(-1)?.querySelector(".flow-card")) {
+        pauseButton.disabled = true;
+      }
+    });
+    $("#flow-controls").hidden = false;
+    window.addEventListener("hashchange", () => showView(true));
+    showView();
+  }
+
+  document.addEventListener("DOMContentLoaded", async () => {
+    initFlowNavigation();
+    initApiAccess();
     initThemeToggle();
     initDialogLightDismissFallback();
     initWorkbenchTabs();

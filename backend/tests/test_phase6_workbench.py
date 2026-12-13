@@ -8,7 +8,7 @@ import time
 import urllib.request
 
 import uvicorn
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from incident_agent.main import create_app
 
@@ -39,7 +39,7 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
+            page = browser.new_page(timezone_id="UTC")
             page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
             page.on(
                 "console",
@@ -50,14 +50,16 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
 
             # Verify landing page
             page.goto(f"http://127.0.0.1:{port}/", wait_until="domcontentloaded")
-            assert "AEGIS" in page.title()
+            assert page.title().startswith("AEGIS")
 
             # Verify Workbench (/ui)
             page.goto(f"http://127.0.0.1:{port}/ui", wait_until="domcontentloaded")
+            assert page.title().startswith("AEGIS")
             page.wait_for_selector("#investigate-form")
 
             # Click preset & submit investigation
             page.click('button[data-preset-service="api"]')
+            page.locator("#incident-timestamp").fill("2026-12-10T12:50")
             page.click("#investigate-submit")
             page.wait_for_selector("#report-view:not([hidden])", timeout=15000)
 
@@ -65,12 +67,17 @@ def test_aegis_workbench_three_modules_end_to_end_in_browser():
             assert page.is_visible("#workbench-investigate")
             assert page.is_visible("#change-attribution-panel")
             assert page.is_visible("#trace-summary-panel")
+            expect(page.locator("#report-meta")).to_contain_text("Incident onset")
+            expect(page.locator("#signal-timeline")).to_contain_text("Incident onset")
             assert "Rollback" in page.text_content("#rca-action-badge").capitalize() or "ROLLBACK" in page.text_content("#rca-action-badge")
+            page.get_by_role("button", name="Open report:", exact=False).first.click()
+            expect(page.locator("#report-title")).to_be_focused()
 
             # Switch to Aegis Validate tab
             page.click("#tab-validate")
             assert page.is_visible("#workbench-validate")
-            page.is_visible("#run-validate-btn")
+            page.click("#run-validate-btn")
+            expect(page.locator("#validate-summary-banner")).to_contain_text("Validation PASS", timeout=45000)
 
             # Switch to Aegis Remediate tab & inspect diff + dry-run + approve
             page.click("#tab-remediate")

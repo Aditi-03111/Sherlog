@@ -81,7 +81,7 @@ class GitHubCollector(Collector):
         return bool(self.settings.github_token and self.settings.github_repo)
 
     def _mock(self, incident: Incident) -> list[Evidence]:
-        now = datetime.now(timezone.utc)
+        now = incident.reference_time
         commit_created = (now - timedelta(minutes=18)).isoformat()
         commit_merged = (now - timedelta(minutes=11)).isoformat()
         deployed_at = (now - timedelta(minutes=8)).isoformat()
@@ -124,6 +124,7 @@ class GitHubCollector(Collector):
                     "commit_merged_at": commit_merged,
                     "deployed_at": deployed_at,
                 },
+                **self._source_time(deployed_at),
             ),
         ]
 
@@ -150,7 +151,10 @@ class GitHubCollector(Collector):
             resp = self._http_get(
                 client,
                 f"{api_base}/repos/{repo}/commits",
-                params={"per_page": per_page},
+                params={
+                    "per_page": per_page,
+                    **({"until": self._incident_window(incident)[1].isoformat()} if incident.incident_timestamp else {}),
+                },
             )
             commits = resp.json()
             if not isinstance(commits, list):
@@ -172,7 +176,7 @@ class GitHubCollector(Collector):
                     dep_info = {
                         "deployment_id": f"gh_dep_{dep_id}" if dep_id is not None else None,
                         "environment": dep.get("environment"),
-                        "deployed_at": dep.get("deployed_at") or dep.get("created_at"),
+                        "deployed_at": dep.get("deployed_at"),
                         "payload": dep.get("payload") or {},
                     }
                     if dep_id is not None:
@@ -182,23 +186,21 @@ class GitHubCollector(Collector):
                         if isinstance(statuses, list) and statuses:
                             success_st = next(
                                 (s for s in statuses if isinstance(s, dict) and s.get("state") == "success"),
-                                statuses[0] if isinstance(statuses[0], dict) else None,
+                                None,
                             )
                             if success_st and success_st.get("created_at"):
                                 dep_info["deployed_at"] = success_st["created_at"]
                     deployments_by_sha[dep_sha] = dep_info
                     deployments_by_sha[dep_sha[:7]] = dep_info
 
-            ref_time = incident.created_at
-            if ref_time.tzinfo is None:
-                ref_time = ref_time.replace(tzinfo=timezone.utc)
+            ref_time = incident.reference_time
 
             evidence: list[Evidence] = []
             for c in commits[:per_page]:
                 if not isinstance(c, dict):
                     continue
                 commit_obj = c.get("commit", {}) or {}
-                message = (commit_obj.get("message") or "").splitlines()[0]
+                message = (commit_obj.get("message") or "").split("\n", 1)[0]
                 full_sha = str(c.get("sha") or "")
                 sha = full_sha[:7]
                 commit_created_str = (
@@ -316,6 +318,7 @@ class GitHubCollector(Collector):
                             "config_changes": config_changes,
                             "affected_services": affected_services,
                         },
+                        **self._source_time(deployed_at_str or commit_created_str),
                     )
                 )
         return evidence

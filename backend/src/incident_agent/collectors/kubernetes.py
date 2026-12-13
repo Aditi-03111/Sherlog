@@ -109,14 +109,15 @@ class KubernetesCollector(Collector):
             config.load_incluster_config()
         v1 = client.CoreV1Api()
         namespace = incident.namespace or self.settings.k8s_namespace
-        pods_resp = v1.list_namespaced_pod(namespace=namespace)
+        request_timeout = self.settings.collector_timeout_seconds
+        pods_resp = v1.list_namespaced_pod(namespace=namespace, _request_timeout=request_timeout)
         all_pods = list(getattr(pods_resp, "items", []) or [])
 
         k8s_service_names: set[str] = set()
         k8s_edges: list[list[str]] = []
         seen_k8s_edges: set[tuple[str, str]] = set()
         try:
-            svcs_resp = v1.list_namespaced_service(namespace=namespace)
+            svcs_resp = v1.list_namespaced_service(namespace=namespace, _request_timeout=request_timeout)
             for svc_obj in getattr(svcs_resp, "items", []) or []:
                 smeta = getattr(svc_obj, "metadata", None)
                 sname = str(getattr(smeta, "name", "") or "").strip()
@@ -219,6 +220,7 @@ class KubernetesCollector(Collector):
                             container=cs.name,
                             tail_lines=15,
                             previous=True,
+                            _request_timeout=request_timeout,
                         )
                     except Exception:  # noqa: BLE001
                         try:
@@ -227,6 +229,7 @@ class KubernetesCollector(Collector):
                                 namespace=namespace,
                                 container=cs.name,
                                 tail_lines=15,
+                                _request_timeout=request_timeout,
                             )
                         except Exception:  # noqa: BLE001
                             log_tail = None
@@ -263,12 +266,13 @@ class KubernetesCollector(Collector):
                                 "exit_code": exit_code,
                                 "restarts": restarts,
                             },
+                            **self._source_time(getattr(last_term, "finished_at", None)),
                         )
                     )
 
         # Collect Kubernetes Warning events in the namespace
         try:
-            events_resp = v1.list_namespaced_event(namespace=namespace)
+            events_resp = v1.list_namespaced_event(namespace=namespace, _request_timeout=request_timeout)
             warnings = [
                 ev
                 for ev in (getattr(events_resp, "items", []) or [])
@@ -303,6 +307,9 @@ class KubernetesCollector(Collector):
                             "count": count,
                             "namespace": namespace,
                         },
+                        **self._source_time(
+                            getattr(ev, "last_timestamp", None) or getattr(ev, "event_time", None)
+                        ),
                     )
                 )
         except Exception:  # noqa: BLE001 - pod inspection still succeeds if events RBAC differs
@@ -311,8 +318,8 @@ class KubernetesCollector(Collector):
         # Collect Kubernetes Deployment / ReplicaSet rollout history (AppsV1Api)
         try:
             apps_v1 = client.AppsV1Api()
-            deployments_resp = apps_v1.list_namespaced_deployment(namespace=namespace)
-            rs_resp = apps_v1.list_namespaced_replica_set(namespace=namespace)
+            deployments_resp = apps_v1.list_namespaced_deployment(namespace=namespace, _request_timeout=request_timeout)
+            rs_resp = apps_v1.list_namespaced_replica_set(namespace=namespace, _request_timeout=request_timeout)
             deployments = list(getattr(deployments_resp, "items", []) or [])
             replica_sets = list(getattr(rs_resp, "items", []) or [])
 
@@ -434,6 +441,7 @@ class KubernetesCollector(Collector):
                             "affected_services": [dep_service],
                             "rollout_history_count": len(matching_rs),
                         },
+                        **self._source_time(deployed_at),
                     )
                 )
         except Exception:  # noqa: BLE001 - rollout history optional if AppsV1Api unavailable

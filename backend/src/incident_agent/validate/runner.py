@@ -12,8 +12,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+from ..config import get_settings
 from ..models import SelectedTest, TestCaseResult
-from ..security import emit_audit_event
+from ..security import collect_runtime_secrets, emit_audit_event, redact_secrets
 
 _SAFE_PYTEST_TARGET_RE = re.compile(
     r"^backend/tests/test_[A-Za-z0-9_]+\.py(?:::[A-Za-z0-9_\[\]-]+)?$"
@@ -65,10 +66,7 @@ def _build_isolated_env(repo_root: Path) -> dict[str, str]:
         env.pop(key, None)
 
     backend_src = str(repo_root / "backend" / "src")
-    existing_pp = os.environ.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = (
-        f"{backend_src}{os.pathsep}{existing_pp}" if existing_pp else backend_src
-    )
+    env["PYTHONPATH"] = backend_src
     env["MOCK_MODE"] = "true"
     env["LLM_PROVIDER"] = "mock"
     env["AEGIS_ISOLATED_TEST_SANDBOX"] = "1"
@@ -227,21 +225,19 @@ class IsolatedTestRunner:
             ]
 
         dur = round((time.perf_counter() - started) * 1000.0, 2)
-        parsed = _parse_junit_results(junit_path, runner="pytest")
-        if parsed:
-            return parsed
-
-        status = "passed" if proc.returncode == 0 else "error"
-        detail = None if proc.returncode == 0 else (proc.stderr or proc.stdout or "")[-500:]
-        return [
-            TestCaseResult(
+        try:
+            parsed = _parse_junit_results(junit_path, runner="pytest")
+        except (ET.ParseError, OSError, ValueError):
+            parsed = []
+        if not parsed or (proc.returncode != 0 and all(item.status in ("passed", "skipped") for item in parsed)):
+            parsed.append(TestCaseResult(
                 test_id=test.test_id,
                 runner="pytest",
-                status=status,  # type: ignore[arg-type]
+                status="incomplete",
                 duration_ms=dur,
-                failure_detail=detail,
-            )
-        ]
+                failure_detail=f"Pytest did not produce a conclusive JUnit result (exit {proc.returncode}).",
+            ))
+        return parsed
 
     def _run_playwright_smoke(
         self, test: SelectedTest, sandbox_dir: Path, env: dict[str, str]
@@ -340,6 +336,7 @@ class IsolatedTestRunner:
     ) -> tuple[list[TestCaseResult], dict[str, Any]]:
         """Execute allowlisted selected tests inside an isolated temporary directory."""
         results: list[TestCaseResult] = []
+        secrets = collect_runtime_secrets(get_settings())
         with tempfile.TemporaryDirectory(prefix="aegis_validate_") as tmpdir:
             sandbox = Path(tmpdir)
             env = _build_isolated_env(self.repo_root)
@@ -363,9 +360,14 @@ class IsolatedTestRunner:
                     continue
 
                 if test.runner == "playwright":
-                    results.extend(self._run_playwright_smoke(test, sandbox, env))
+                    target_results = self._run_playwright_smoke(test, sandbox, env)
                 else:
-                    results.extend(self._run_pytest_target(test, sandbox, env))
+                    target_results = self._run_pytest_target(test, sandbox, env)
+                for result in target_results:
+                    result.selected_test_id = test.test_id
+                    if result.failure_detail:
+                        result.failure_detail = redact_secrets(result.failure_detail, secrets)
+                results.extend(target_results)
 
             env_meta = {
                 "sandbox_mode": "isolated_temp_subprocess",

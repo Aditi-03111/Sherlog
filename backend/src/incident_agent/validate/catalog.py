@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import xml.etree.ElementTree as ET
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Optional
 
 from pydantic import TypeAdapter
 
-from ..models import CandidateTest, Report, TestHistoryRecord, ValidationReport
+from ..models import CandidateTest, Report, TestCaseResult, TestHistoryRecord, ValidationReport
 
 _HISTORY_LOCK = Lock()
 _HISTORY_ADAPTER = TypeAdapter(list[TestHistoryRecord])
@@ -255,25 +257,25 @@ def append_validation_history(
                 break
 
     new_records: list[TestHistoryRecord] = []
+    grouped: dict[str, list[TestCaseResult]] = defaultdict(list)
     for res in validation.test_results:
-        status_map = {
-            "passed": "passed",
-            "failed": "failed",
-            "error": "error",
-            "timeout": "error",
-            "skipped": "skipped",
-        }
-        outcome = status_map.get(res.status)
-        if outcome is None:
+        grouped[res.selected_test_id or res.test_id].append(res)
+    for test_id, cases in grouped.items():
+        statuses = {case.status for case in cases}
+        if "failed" in statuses:
+            outcome = "failed"
+        elif statuses <= {"passed", "skipped"}:
+            outcome = "passed" if "passed" in statuses else "skipped"
+        else:
             continue
         new_records.append(
             TestHistoryRecord(
-                test_id=res.test_id,
+                test_id=test_id,
                 commit_sha=commit_sha,
                 changed_files=list(validation.proposed_fix.changed_files),
                 affected_services=list(validation.affected_services),
                 outcome=outcome,  # type: ignore[arg-type]
-                duration_ms=res.duration_ms,
+                duration_ms=sum(case.duration_ms for case in cases),
                 timestamp=now,
             )
         )
@@ -283,5 +285,12 @@ def append_validation_history(
         merged = [*existing, *new_records][-max_records:]
         hpath.parent.mkdir(parents=True, exist_ok=True)
         payload = [r.model_dump(mode="json") for r in merged]
-        hpath.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=hpath.parent, delete=False) as temp:
+            pending = Path(temp.name)
+            try:
+                json.dump(payload, temp, indent=2)
+                temp.close()
+                pending.replace(hpath)
+            finally:
+                pending.unlink(missing_ok=True)
         return merged

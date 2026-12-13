@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from ..config import Settings, get_settings
+from ..eval.payment_demo import validate_payment_checkout
 from ..models import (
     BeforeAfterFixComparison,
     GitChangeSummary,
@@ -61,13 +62,14 @@ def generate_proposed_fix(report: Report) -> ProposedFix:
             f"-active_change: {suspected.change_id}",
             "+active_change: previous_known_good",
         ]
-        if suspected.config_changes:
-            for item in suspected.config_changes[:4]:
-                if "SQLALCHEMY_POOL_SIZE" in item and "5" in item:
-                    before_cfg["SQLALCHEMY_POOL_SIZE"] = 5
-                    after_cfg["SQLALCHEMY_POOL_SIZE"] = 20
-                    diff_lines.extend(["-SQLALCHEMY_POOL_SIZE = 5", "+SQLALCHEMY_POOL_SIZE = 20"])
-                    break
+        if pool_change := suspected.pool_size_change():
+            previous, deployed = pool_change
+            before_cfg["SQLALCHEMY_POOL_SIZE"] = deployed
+            after_cfg["SQLALCHEMY_POOL_SIZE"] = previous
+            diff_lines.extend([
+                f"-SQLALCHEMY_POOL_SIZE = {deployed}",
+                f"+SQLALCHEMY_POOL_SIZE = {previous}",
+            ])
         return ProposedFix(
             action_type=RemediationType.ROLLBACK,
             target_service=target_svc,
@@ -155,47 +157,40 @@ def generate_proposed_fix(report: Report) -> ProposedFix:
 def compute_before_after_comparison(
     before_results: list[TestCaseResult],
     after_results: list[TestCaseResult],
+    *,
+    baseline_source: Literal["supplied", "previous_run"] | None = None,
 ) -> BeforeAfterFixComparison:
-    """Compare regression test outcomes before vs. after a proposed fix."""
-    before_map = {r.test_id: r for r in before_results}
-    after_map = {r.test_id: r for r in after_results}
+    """Compare only matching cases with an assertion outcome in both runs."""
+    before_map = {(r.runner, r.test_id): r for r in before_results}
+    after_map = {(r.runner, r.test_id): r for r in after_results}
     before_passed = sum(1 for r in before_results if r.status == "passed")
-    before_failed = sum(
-        1 for r in before_results if r.status in ("failed", "error", "timeout", "rejected")
-    )
+    before_failed = sum(1 for r in before_results if r.status == "failed")
     after_passed = sum(1 for r in after_results if r.status == "passed")
-    after_failed = sum(
-        1 for r in after_results if r.status in ("failed", "error", "timeout", "rejected")
-    )
+    after_failed = sum(1 for r in after_results if r.status == "failed")
 
     newly_passing: list[str] = []
     newly_failing: list[str] = []
     unchanged: list[str] = []
-    for tid in sorted(set(before_map) | set(after_map)):
-        b_res = before_map.get(tid)
-        a_res = after_map.get(tid)
-        if b_res and a_res:
-            b_ok = b_res.status == "passed"
-            a_ok = a_res.status == "passed"
-            if not b_ok and a_ok:
-                newly_passing.append(tid)
-            elif b_ok and not a_ok:
-                newly_failing.append(tid)
-            else:
-                unchanged.append(tid)
-        elif a_res and a_res.status == "passed":
-            newly_passing.append(tid)
-        elif a_res:
-            newly_failing.append(tid)
+    matched = 0
+    duration_delta = 0.0
+    for key in sorted(before_map.keys() & after_map.keys()):
+        before, after = before_map[key], after_map[key]
+        if before.status not in ("passed", "failed") or after.status not in ("passed", "failed"):
+            continue
+        matched += 1
+        duration_delta += after.duration_ms - before.duration_ms
+        if before.status == after.status:
+            unchanged.append(after.test_id)
+        elif after.status == "passed":
+            newly_passing.append(after.test_id)
+        else:
+            newly_failing.append(after.test_id)
 
-    before_dur = sum(r.duration_ms for r in before_results)
-    after_dur = sum(r.duration_ms for r in after_results)
-    delta_ms = round(after_dur - before_dur, 2)
+    uncompared = len(before_map.keys() | after_map.keys()) - matched
+    delta_ms = round(duration_delta, 2)
     summary = (
-        f"Before={before_passed} passed/{before_failed} failed -> "
-        f"After={after_passed} passed/{after_failed} failed "
-        f"(newly_passing={len(newly_passing)}, newly_failing={len(newly_failing)}, "
-        f"duration_delta={delta_ms:+.1f} ms)."
+        f"{matched} comparable test cases, {uncompared} without comparable outcomes. "
+        f"{len(newly_passing)} now passing, {len(newly_failing)} now failing."
     )
     return BeforeAfterFixComparison(
         before_passed=before_passed,
@@ -205,6 +200,9 @@ def compute_before_after_comparison(
         newly_passing=newly_passing,
         newly_failing=newly_failing,
         unchanged=unchanged,
+        matched_test_count=matched,
+        uncompared_count=uncompared,
+        baseline_source=baseline_source,
         duration_delta_ms=delta_ms,
         summary=summary,
     )
@@ -260,7 +258,7 @@ def run_fix_validation(
     ]
     prev_failures = (
         [
-            r.test_id
+            r.selected_test_id or r.test_id
             for r in report.validation_report.test_results
             if r.status in ("failed", "error", "timeout")
         ]
@@ -303,23 +301,39 @@ def run_fix_validation(
     results, env_meta = test_runner.execute_selected(selection.selected_tests)
 
     baseline_res = list(cfg.baseline_results)
+    baseline_source: Literal["supplied", "previous_run"] = "supplied"
     if not baseline_res and report.validation_report and report.validation_report.test_results:
         baseline_res = list(report.validation_report.test_results)
+        baseline_source = "previous_run"
     before_after = (
-        compute_before_after_comparison(baseline_res, results)
+        compute_before_after_comparison(baseline_res, results, baseline_source=baseline_source)
         if baseline_res
         else None
     )
 
     passed = sum(1 for r in results if r.status == "passed")
-    failed = sum(1 for r in results if r.status in ("failed", "error", "timeout", "rejected"))
+    failed = sum(1 for r in results if r.status == "failed")
     skipped = sum(1 for r in results if r.status == "skipped")
-    incomplete = sum(1 for r in results if r.status == "incomplete")
+    incomplete = sum(1 for r in results if r.status in ("incomplete", "error", "timeout", "rejected"))
     total_dur = round(sum(r.duration_ms for r in results), 2)
+    checkout = None
+    if report.payment_demo_recovery is not None:
+        frontend_evidence = next(
+            (change.evidence_id for change in report.change_attribution.changes
+             if change.classification == "innocent_unrelated_service" and "frontend" in change.affected_services),
+            None,
+        ) if report.change_attribution else None
+        checkout = validate_payment_checkout(
+            proposed_fix.before_config.get("SQLALCHEMY_POOL_SIZE"),
+            proposed_fix.after_config.get("SQLALCHEMY_POOL_SIZE"),
+            frontend_evidence_id=frontend_evidence,
+        )
 
-    if failed > 0:
+    if failed > 0 or (checkout and checkout.status == "fail"):
         overall: str = "fail"
-    elif incomplete > 0 or (passed == 0 and len(results) == 0) or (passed == 0 and skipped > 0):
+    elif incomplete > 0 or passed == 0 or (
+        checkout and checkout.status == "incomplete"
+    ):
         overall = "incomplete"
     else:
         overall = "pass"
@@ -329,6 +343,8 @@ def run_fix_validation(
         f"{skipped} skipped, {incomplete} incomplete across {len(selection.selected_tests)} "
         f"selected target(s) ({total_dur} ms)."
     )
+    if checkout is not None:
+        summary += f" Checkout regression: {checkout.status}."
 
     validation = ValidationReport(
         report_id=report.id,
@@ -341,6 +357,7 @@ def run_fix_validation(
         selection=selection,
         test_results=results,
         before_after_comparison=before_after,
+        payment_checkout=checkout,
         status=overall,  # type: ignore[arg-type]
         passed_count=passed,
         failed_count=failed,
@@ -351,14 +368,17 @@ def run_fix_validation(
         isolated_environment=env_meta,
     )
     if active_settings.test_history_path:
-        append_validation_history(active_settings.test_history_path, report, validation)
-        if active_settings.test_model_path:
-            retrain_selection_model(
-                history_path=active_settings.test_history_path,
-                junit_dir=active_settings.junit_reports_dir,
-                model_path=active_settings.test_model_path,
-                use_benchmark_history=cfg.use_benchmark_history,
-            )
+        try:
+            append_validation_history(active_settings.test_history_path, report, validation)
+            if active_settings.test_model_path:
+                retrain_selection_model(
+                    history_path=active_settings.test_history_path,
+                    junit_dir=active_settings.junit_reports_dir,
+                    model_path=active_settings.test_model_path,
+                    use_benchmark_history=cfg.use_benchmark_history,
+                )
+        except OSError:
+            validation.warnings.append("Could not update test-selection feedback on disk. Validation results were retained.")
     return validation
 
 
