@@ -151,9 +151,45 @@ def get_demo_target(state_path: Optional[str | Path] = None) -> IsolatedDemoTarg
         return target
 
 
+def _handoff(report: Report):
+    from ..models import ValidationHandoff
+
+    val = report.validation_report
+    if not val or val.report_id != report.id:
+        return None
+    return ValidationHandoff(
+        validation_id=val.validation_id, candidate_id=val.candidate_id,
+        scope=val.validation_scope, strategy=val.selection.selection_strategy,
+        selected=[t.test_id for t in val.selection.selected_tests],
+        deferred_protected=val.selection.deferred_protected_tests,
+        review_required=not _has_passing_validation(report),
+        results=val.test_results,
+    )
+
+
 def _has_passing_validation(report: Report) -> bool:
     validation = report.validation_report
-    return validation is not None and validation.report_id == report.id and validation.status == "pass"
+    if not validation or validation.report_id != report.id or validation.status != "pass":
+        return False
+    if validation.selection.plan_id:
+        from ..validate.pipeline import generate_proposed_fix
+
+        fix = generate_proposed_fix(report)
+        return bool(
+            report.payment_demo_recovery and validation.payment_checkout
+            and validation.payment_checkout.status == "pass"
+            and validation.validation_scope == "isolated_payment_fixture"
+            and validation.candidate_id == validation.proposed_fix.fix_id
+            and validation.proposed_fix.after_config == fix.after_config
+            and validation.proposed_fix.before_config == fix.before_config
+            and not validation.selection.review_required
+            and not validation.selection.deferred_protected_tests
+            and validation.test_results
+            and all(r.status == "passed" for r in validation.test_results)
+            and {t.test_id for t in validation.selection.selected_tests}
+            == {r.selected_test_id or r.test_id for r in validation.test_results}
+        )
+    return True
 
 
 def _validation_banner(report: Report) -> tuple[str, Optional[str]]:
@@ -178,6 +214,8 @@ def _validation_banner(report: Report) -> tuple[str, Optional[str]]:
             f"CAUTION: Regression validation is INCOMPLETE ({vr.incomplete_count} incomplete). "
             "Complete validation successfully before approving remediation.",
         )
+    if not _has_passing_validation(report):
+        return "incomplete", "Validation is stale or insufficient. Validate the current candidate."
     return ("pass", None)
 
 
@@ -223,6 +261,7 @@ def build_or_refresh_remediation_plan(report: Report) -> RemediationPlan:
             return plan
         plan.validation_status = val_status  # type: ignore[assignment]
         plan.validation_warning = val_warning
+        plan.validation_summary = _handoff(report)
         validation = report.validation_report
         if plan.approval_status == "approved" and (
             validation is None or validation.validation_id != plan.approved_validation_id
@@ -274,6 +313,7 @@ def build_or_refresh_remediation_plan(report: Report) -> RemediationPlan:
         rollback_plan=fix.rollback_plan,
         validation_status=val_status,  # type: ignore[arg-type]
         validation_warning=val_warning,
+        validation_summary=_handoff(report),
         approval_status="pending",
         audit_records=[
             RemediationAuditRecord(

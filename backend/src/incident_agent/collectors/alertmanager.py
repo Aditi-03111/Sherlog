@@ -45,7 +45,9 @@ class AlertmanagerCollector(Collector):
 
         base = self.settings.alertmanager_url.rstrip("/")
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
-        with httpx.Client(timeout=timeout) as client:
+        from .base import local_fixture_options
+
+        with httpx.Client(**local_fixture_options(base), timeout=timeout) as client:
             resp = self._http_get(
                 client, f"{base}/api/v2/alerts", params={"active": "true"}
             )

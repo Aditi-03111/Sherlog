@@ -136,3 +136,9 @@ Previously, fitting `LogisticRegression` with `duration_log_ms` (`coef = +0.7469
 - **Cross-worker update locking:** Concurrency protection uses per-process locks alongside database state transitions rather than a distributed lock across multiple uvicorn workers.
 - **Isolated remediation target:** `Remediate` executes allowlisted actions only against `IsolatedDemoTarget` rather than mutating a live Kubernetes cluster.
 - **External Kubernetes / Jenkins targets:** Client/SDK paths are verified against `FaultTelemetryServer` HTTP/K8s mocks; connecting to external Kubernetes (`KUBECONFIG`) or Jenkins (`JENKINS_URL`) clusters requires operator credentials.
+
+## Phase 6 application integration
+
+See [the integration guide](ML_INTEGRATION.md). Historical synthetic performance should
+never be shown as measured results from a live validation. The demo uses a single
+locally fitted artifact. Its calibration and policy are distinct from the five-seed study.

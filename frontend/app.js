@@ -1366,6 +1366,9 @@
 
   function renderValidationSection(report) {
     const val = report.validation_report;
+    currentPlan = null;
+    checkPlanHealth();
+    renderPlan(val?.selection, val?.test_results, val?.wall_time_ms);
     const emptyHint = $("#validate-empty-hint");
     const content = $("#validate-content");
     if (!val) {
@@ -1523,6 +1526,13 @@
       plan.validation_warning ||
       `Validation status: ${vStatus.toUpperCase()} — regression checks passed in isolated sandbox.`;
 
+    const handoff = plan.validation_summary;
+    if (handoff) {
+      banner.textContent += " · " + handoff.validation_id + " · " + handoff.scope +
+        " · " + handoff.selected.length + " targets · " +
+        handoff.deferred_protected.length + " protected deferred" +
+        (handoff.review_required ? " · review required" : " · human approval required");
+    }
     approveBtn.disabled = vStatus !== "pass" || plan.execution_status === "executed";
 
     $("#remediate-fix-title").textContent =
@@ -2020,7 +2030,100 @@
     });
   }
 
+  let currentPlan = null;
+
+  function planOptions() {
+    const seconds = $("#plan-budget");
+    const count = $("#plan-count");
+    if (!seconds.reportValidity() || !count.reportValidity()) throw new Error("Check limits.");
+    return {selection_strategy: $("#plan-strategy").value,
+            budget_ms: Math.floor(Number(seconds.value) * 1000),
+            max_tests: count.value === "" ? null : Number(count.value)};
+  }
+
+  function renderPlan(sel, results = [], wall = null) {
+    const host = $("#plan-details");
+    host.hidden = !sel?.plan_id;
+    if (host.hidden) return;
+    const seconds = v => (v / 1000).toFixed(2) + " s";
+    const saved = sel.estimated_full_duration_ms && !sel.unknown_duration.length
+      ? Math.round(100 * (1 - sel.estimated_total_duration_ms / sel.estimated_full_duration_ms)) + "% saved"
+      : "Savings unknown";
+    const line = textContent => el("p", {className:"rca-detail", textContent});
+    const rows = sel.selected_tests.map(t => {
+      const statuses = results.filter(r => (r.selected_test_id || r.test_id) === t.test_id).map(r => r.status);
+      const reason = el("details", {}, [el("summary", {textContent:t.test_id}),line(t.reasons.join(" · "))]);
+      const fields = [t.services.join(", "), t.relevance_score.toFixed(3),
+        t.risk_score.toFixed(2), t.protected ? "Protected" : "Optional", seconds(t.estimated_duration_ms),
+        [...new Set(statuses)].join(", ") || "Planned"];
+      return el("tr", {}, [el("td", {}, [reason]), ...fields.map(textContent => el("td", {textContent}))]);
+    });
+    const table = el("table", {className:"plan-table"}, [
+      el("thead", {}, [el("tr", {}, ["Test · explanation", "Services", sel.calibrated ? "Calibrated" : "Score", "Risk", "Policy", "Estimate", "Outcome"].map(textContent => el("th", {textContent})))]),
+      el("tbody", {}, rows)]);
+    host.replaceChildren(
+      line([sel.model_name, sel.model_version, sel.selection_strategy, sel.history_source, sel.fallback_reason].filter(Boolean).join(" · ")),
+      line(sel.total_candidates+" candidates · "+rows.length+" selected · "+sel.deferred_tests.length+" deferred · "+sel.protected_tests.length+" protected · "+sel.deferred_protected_tests.length+" protected deferred"),
+      line("Estimated "+seconds(sel.estimated_total_duration_ms)+" of "+seconds(sel.estimated_full_duration_ms)+" full suite · "+saved+" · limit "+seconds(sel.budget_ms)+(wall == null ? "" : " · actual wall time "+seconds(wall))),
+      ...(sel.review_required ? [el("strong",{className:"form-feedback error", textContent:"Review required. Check limits, coverage and missing estimates. "+sel.deferred_protected_tests.join(", ")})] : []),
+      el("div",{className:"plan-scroll"},[table]),
+      el("details",{},[el("summary",{textContent:"Deferred tests and exclusions"}),line(sel.deferred_tests.join(", ") || "None"),
+        line("Outside UI scope: "+(sel.excluded_tests.join(", ") || "none")),
+        line("Unknown duration: "+(sel.unknown_duration.join(", ") || "none")),
+        line("Missing metadata: "+(sel.missing_metadata.join(", ") || "none"))]));
+  }
+
+  async function previewPlan(report) {
+    const opts = planOptions();
+    const sel = await apiFetch("/reports/"+encodeURIComponent(report.id)+"/validate/preview", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(opts)});
+    if (state.currentReport?.id !== report.id || JSON.stringify(opts) !== JSON.stringify(planOptions())) {
+      throw new Error("Report or limits changed. Generate the plan again.");
+    }
+    currentPlan = {report:report.id, opts, sel};
+    renderPlan(sel);
+    return currentPlan;
+  }
+
+  function initPlanControls() {
+    const controls = $("#plan-controls");
+    const progress = $("#validate-progress");
+    controls.addEventListener("input", () => {
+      currentPlan = null;
+      $("#plan-details").hidden = true;
+    });
+    $("#preview-plan").addEventListener("click", async event => {
+      if (!state.currentReport) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      currentPlan = null;
+      progress.hidden = false;
+      progress.textContent = "Scoring approved tests…";
+      try {
+        await previewPlan(state.currentReport);
+        progress.textContent = "Preview only. No tests have run for this plan.";
+      } catch (e) { progress.textContent = e.message; }
+      finally { button.disabled = false; }
+    });
+  }
+
+  async function checkPlanHealth() {
+    try {
+      const info = await apiFetch("/validate/model");
+      $("#plan-health").textContent = info.available ? "Model ready · "+info.version : info.reason;
+      if (!$("#plan-controls").dataset.ready) {
+        $("#plan-budget").value = info.budget_seconds;
+        $("#plan-controls").dataset.ready = "yes";
+      }
+      $("#plan-controls").hidden = !info.enabled;
+      $("#retrain-ml-btn").hidden = info.enabled;
+      $("#validate-use-history").parentElement.hidden = info.enabled;
+      if (info.enabled && !state.validatingReportId) $("#run-validate-label").textContent = "Execute selected tests";
+    } catch (_) { $("#plan-health").textContent = "Model status unavailable"; }
+  }
+
   function initValidateSection() {
+    initPlanControls();
     const btn = $("#run-validate-btn");
     const retrainBtn = $("#retrain-ml-btn");
     const progress = $("#validate-progress");
@@ -2056,6 +2159,7 @@
       if (!report) return;
       const spinner = btn.querySelector(".btn-spinner");
       state.validatingReportId = report.id;
+      $("#plan-controls").querySelectorAll("input, select, button").forEach(node => node.disabled = true);
       btn.disabled = true;
       if (spinner) spinner.hidden = false;
       label.textContent = "Validating…";
@@ -2065,12 +2169,17 @@
 
       try {
         const useHist = Boolean($("#validate-use-history")?.checked);
+        const enabled = !$("#plan-controls").hidden;
+        const plan = enabled ? (currentPlan || await previewPlan(report)) : null;
+        if (plan && (plan.report !== report.id || JSON.stringify(plan.opts) !== JSON.stringify(planOptions()))) {
+          throw new Error("Preview the updated plan first.");
+        }
         const validation = await apiFetch(
           `/reports/${encodeURIComponent(report.id)}/validate`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
+            body: JSON.stringify(plan ? {...plan.opts, plan_id:plan.sel.plan_id} : {
               max_tests: 3,
               budget_ms: 5000.0,
               use_benchmark_history: useHist,
@@ -2086,11 +2195,12 @@
         progress.className = "form-feedback error";
         progress.textContent = `Validation failed: ${err.message}`;
       } finally {
+        $("#plan-controls").querySelectorAll("input, select, button").forEach(node => node.disabled = false);
         state.validatingReportId = null;
         if (state.currentReport?.id === report.id) updateTabBadges(state.currentReport);
         btn.disabled = false;
         if (spinner) spinner.hidden = true;
-        label.textContent = "Run Fix Validation";
+        label.textContent = $("#plan-controls").hidden ? "Run Fix Validation" : "Execute selected tests";
       }
     });
   }

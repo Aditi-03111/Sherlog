@@ -36,3 +36,6 @@ Thumbs.db
 *.sqlite3
 data/
 logs/
+
+/backend/ml_artifacts/*
+!/backend/ml_artifacts/validate.joblib

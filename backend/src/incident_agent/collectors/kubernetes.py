@@ -103,11 +103,20 @@ class KubernetesCollector(Collector):
     def _collect_live(self, incident: Incident) -> list[Evidence]:
         from kubernetes import client, config  # lazy
 
-        if self.settings.kubeconfig:
+        opts = {}
+        if self.settings.kubeconfig and (self.settings.prometheus_url or "").startswith("http://127.0.0.1:"):
+            # The embedded fault fixture serves both APIs on the same loopback socket.
+            # Keep its kubeconfig local to this client, never the process-wide default.
+            local = client.Configuration()
+            config.load_kube_config(config_file=self.settings.kubeconfig, client_configuration=local)
+            if local.host.rstrip("/") + "/prometheus" == self.settings.prometheus_url:
+                local.proxy = None
+            opts["api_client"] = client.ApiClient(local)
+        elif self.settings.kubeconfig:
             config.load_kube_config(config_file=self.settings.kubeconfig)
         else:
             config.load_incluster_config()
-        v1 = client.CoreV1Api()
+        v1 = client.CoreV1Api(**opts)
         namespace = incident.namespace or self.settings.k8s_namespace
         request_timeout = self.settings.collector_timeout_seconds
         pods_resp = v1.list_namespaced_pod(namespace=namespace, _request_timeout=request_timeout)
@@ -317,7 +326,7 @@ class KubernetesCollector(Collector):
 
         # Collect Kubernetes Deployment / ReplicaSet rollout history (AppsV1Api)
         try:
-            apps_v1 = client.AppsV1Api()
+            apps_v1 = client.AppsV1Api(**opts)
             deployments_resp = apps_v1.list_namespaced_deployment(namespace=namespace, _request_timeout=request_timeout)
             rs_resp = apps_v1.list_namespaced_replica_set(namespace=namespace, _request_timeout=request_timeout)
             deployments = list(getattr(deployments_resp, "items", []) or [])

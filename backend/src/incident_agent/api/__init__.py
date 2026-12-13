@@ -327,6 +327,9 @@ def select_regression_tests(
 ) -> TestSelectionResult:
     """Select and prioritize regression tests with explainable ML or deterministic fallback."""
     settings = get_settings()
+    if settings.aegis_ml_enabled or req.selection_strategy:
+        from ..validate.integrated import select
+        return select(req, settings)
     persisted = load_persisted_test_history(
         history_path=settings.test_history_path,
         junit_dir=settings.junit_reports_dir,
@@ -390,7 +393,13 @@ def validate_report_fix(
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
 
-    validation = run_fix_validation(report, req=req, settings=settings)
+    from ..validate.pipeline import StalePlan
+    try:
+        validation = run_fix_validation(report, req=req, settings=settings)
+    except StalePlan as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if report.validation_report:
+        report.validation_history = [*report.validation_history[-9:], report.validation_report]
     report.validation_report = validation
     if report.remediation_plan is not None:
         build_or_refresh_remediation_plan(report)
@@ -521,3 +530,28 @@ def execute_report_remediation(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     store.save(report)
     return plan
+
+
+@router.get("/validate/model", tags=["validate"], dependencies=[Depends(require_api_auth)])
+def validate_model_health():
+    from ..validate.integrated import health
+    return health(get_settings())
+
+
+@router.post("/reports/{report_id}/validate/preview", response_model=TestSelectionResult,
+             tags=["validate"], dependencies=[Depends(require_api_auth)])
+def preview_validation(report_id: str, req: ValidateReportRequest):
+    from ..validate.pipeline import prepare_validation
+    report = get_store().get(report_id)
+    if not report:
+        raise HTTPException(404, "Report not found")
+    return prepare_validation(report, req, preview=True)[0]
+
+
+@router.get("/reports/{report_id}/validation/history", response_model=list[ValidationReport],
+            tags=["validate"], dependencies=[Depends(require_api_auth)])
+def validation_history(report_id: str):
+    report = get_store().get(report_id)
+    if not report:
+        raise HTTPException(404, "Report not found")
+    return ([report.validation_report] if report.validation_report else []) + list(reversed(report.validation_history))

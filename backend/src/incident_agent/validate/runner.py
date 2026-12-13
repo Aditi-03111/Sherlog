@@ -68,6 +68,9 @@ def _build_isolated_env(repo_root: Path) -> dict[str, str]:
 
     backend_src = str(repo_root / "backend" / "src")
     env["PYTHONPATH"] = backend_src
+    env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
+    env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+    env["VSCMD_SKIP_SENDTELEMETRY"] = "1"
     env["MOCK_MODE"] = "true"
     env["LLM_PROVIDER"] = "mock"
     env["AEGIS_ISOLATED_TEST_SANDBOX"] = "1"

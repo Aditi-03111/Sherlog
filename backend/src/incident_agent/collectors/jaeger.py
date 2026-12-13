@@ -165,7 +165,9 @@ class JaegerTraceCollector(Collector):
                 "end": round(end.timestamp() * 1_000_000),
             }
 
-        with httpx.Client(timeout=timeout) as client:
+        from .base import local_fixture_options
+
+        with httpx.Client(**local_fixture_options(base), timeout=timeout) as client:
             try:
                 resp = self._http_get(client, f"{base}/api/traces", params=params)
             except httpx.HTTPStatusError as exc:

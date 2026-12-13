@@ -10,7 +10,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal, Optional
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LLMProviderName = Literal["gemini", "openai", "anthropic", "mock"]
@@ -92,6 +92,14 @@ class Settings(BaseSettings):
     # ---- Topology, Validation & Remediation Persistence ----
     service_dependencies_json: Optional[str] = None
     topology_file: Optional[str] = None
+    aegis_ml_enabled: bool = False
+    aegis_ml_model_path: str = "validate.joblib"
+    aegis_ml_sha256: str = Field("", pattern=r"^(?:[a-f0-9]{64})?$")
+    aegis_ml_strategy: Literal["auto", "deterministic"] = "auto"
+    aegis_ml_calibration_enabled: bool = False
+    aegis_ml_default_budget_seconds: float = Field(30, gt=0, le=3600)
+    aegis_ml_fallback_enabled: bool = True
+
     test_history_path: Optional[str] = None
     test_model_path: Optional[str] = None
     junit_reports_dir: Optional[str] = None

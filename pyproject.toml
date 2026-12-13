@@ -69,3 +69,6 @@ src = ["backend/src", "backend/tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B"]
 ignore = ["E501"]
+
+[tool.setuptools.package-data]
+"incident_agent.eval" = ["frozen_catalog.json"]

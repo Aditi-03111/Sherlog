@@ -8,6 +8,63 @@
 
 ---
 
+## Phase 6 setup for teammates and coding agents
+
+Use the trusted `feature/aegis-ml-integration` branch or a verified copy of this release.
+Start in the repository root containing both Compose files. A fresh checkout needs
+Docker Compose v2.24+ with Linux containers, internet access for the first build,
+and ports 8000, 5432 and 6379 free. Use a private development machine. The demo
+uses mock integrations and local database credentials. No API keys, .env file,
+npm build, Git LFS or training step is needed.
+
+The tracked `backend/ml_artifacts/validate.joblib` and `ops/phase6.pin` belong
+together. Joblib can execute code. Use only a trusted checkout. If either file is
+missing or the digest differs, stop and restore the pair from that release.
+Never replace the pin with a hash from an unknown file.
+
+### Docker on Windows
+
+Start Docker Desktop, then run in PowerShell from the repository root.
+
+```powershell
+.\ops\phase6-docker.ps1
+Invoke-RestMethod http://127.0.0.1:8000/validate/model
+```
+
+### Docker on Linux or macOS
+
+```sh
+set -e
+test "$(openssl dgst -sha256 backend/ml_artifacts/validate.joblib | awk '{print $NF}')" = "$(tr -d '\r\n' < ops/phase6.pin | cut -d= -f2)"
+docker compose -p aegisround2 -f docker-compose.yml -f docker-compose.ml.yml up --build -d --wait --wait-timeout 180
+curl -fsS http://127.0.0.1:8000/validate/model
+```
+
+### Verify the release
+
+1. Confirm the model response shows `enabled` and `available` both true, family
+   `logistic_0.35` and version `24842731ff6c`. A healthy API alone is insufficient.
+2. Open [Workbench](http://127.0.0.1:8000/ui), start the payment demo and select Validate.
+   Preview and run with a 30-second budget. Expect review because one protected
+   target is deferred. Repeat with 45 seconds and expect all ten protected targets
+   and a passing checkout. Budgets cover estimates. Wall time can exceed them.
+3. Leave remediation unapproved. Report any failing targets or model fallback.
+
+For errors, run the following from the same directory. If installation fails,
+capture the first pip error and check package index connectivity. The final
+Compose exit code alone cannot identify a dependency failure.
+
+```sh
+docker compose -p aegisround2 -f docker-compose.yml -f docker-compose.ml.yml ps -a
+docker compose -p aegisround2 -f docker-compose.yml -f docker-compose.ml.yml logs --tail 80 app
+```
+
+To stop while preserving data, run
+`docker compose -p aegisround2 -f docker-compose.yml -f docker-compose.ml.yml stop`.
+For a native Python 3.13 installation and browser smoke test, follow the
+[local setup guide](docs/ROUND2_DEMO.md). The plain Compose file alone does
+not enable the pinned model.
+
 ## Integrated Architecture (Three Modules)
 
 ```text
@@ -189,3 +246,9 @@ See [docs/EVALUATION.md](docs/EVALUATION.md) for the complete 10-scenario evalua
 | `POST` | `/eval/payment-demo` | Start the isolated Round 2 payment challenge |
 | `POST` | `/eval/run` | Run the collector clients against loopback demo fixtures |
 | `POST` | `/eval/benchmark` | Run 10-scenario AEGIS vs Naive baseline comparison |
+
+## Round 2 regression planning
+
+Use [the local demonstration guide](docs/ROUND2_DEMO.md) for an opt-in, offline
+payment incident. The [selection architecture](docs/ML_INTEGRATION.md) explains
+artifact trust, budgets and fallback. Existing requests keep the original selector by default.

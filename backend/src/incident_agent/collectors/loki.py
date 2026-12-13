@@ -55,7 +55,9 @@ class LokiCollector(Collector):
         limit = 250 if lookback > 15 else 100
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
         start, end = self._incident_window(incident)
-        with httpx.Client(timeout=timeout) as client:
+        from .base import local_fixture_options
+
+        with httpx.Client(**local_fixture_options(base), timeout=timeout) as client:
             resp = self._http_get(
                 client,
                 f"{base}/loki/api/v1/query_range",

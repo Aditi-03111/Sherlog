@@ -206,15 +206,11 @@ def compute_before_after_comparison(
     )
 
 
-def run_fix_validation(
-    report: Report,
-    req: ValidateReportRequest | None = None,
-    *,
-    runner: IsolatedTestRunner | None = None,
-    selection_service: TestSelectionService | None = None,
-    settings: Settings | None = None,
-) -> ValidationReport:
-    """Connect Aegis Investigate -> Fix proposal -> ML test selection -> Isolated execution."""
+class StalePlan(ValueError):
+    """The user must preview the changed selection before executing."""
+
+
+def prepare_validation(report, req=None, *, selection_service=None, settings=None, preview=False):
     cfg = req or ValidateReportRequest()
     proposed_fix = generate_proposed_fix(report)
 
@@ -282,21 +278,65 @@ def run_fix_validation(
     sel_req.include_playwright = cfg.include_playwright
 
     active_settings = settings or get_settings()
-    if selection_service is None:
-        persisted = load_persisted_test_history(
-            history_path=active_settings.test_history_path,
-            junit_dir=active_settings.junit_reports_dir,
-        )
-        synthetic = build_synthetic_training_history() if cfg.use_benchmark_history else []
-        history = [*persisted, *synthetic]
-        selection_service = TestSelectionService(
-            historical_records=history,
-            model_path=active_settings.test_model_path,
-        )
+    if selection_service is None and (preview or active_settings.aegis_ml_enabled or cfg.selection_strategy):
+        from .integrated import select
 
-    selection = selection_service.select_tests(sel_req)
+        sel_req.selection_strategy = cfg.selection_strategy
+        if "max_tests" not in cfg.model_fields_set:
+            sel_req.max_tests = None
+        # A generated proposal path is not evidence that a file changed.
+        confirmed = [f for change in (report.change_attribution.changes if report.change_attribution else [])
+                     if change.change_id == linked_change_id for f in change.changed_files]
+        sel_req.changed_files = list(dict.fromkeys(confirmed + (git_summary.changed_files if git_summary else [])))
+        sel_req.changed_components = sorted({f.replace(chr(92), "/").split("/")[-2]
+                                             for f in sel_req.changed_files if "/" in f.replace(chr(92), "/")})
+        sel_req.root_cause_keywords.append(report.incident.description or "")
+        selection = select(sel_req, active_settings, demo=report.payment_demo_recovery is not None)
+        import hashlib
+        import json
+        identity = json.dumps([selection.plan_id, proposed_fix.before_config, proposed_fix.after_config,
+                               linked_change_id, report.id], sort_keys=True)
+        selection.plan_id = hashlib.sha256(identity.encode()).hexdigest()
+    else:
+        if selection_service is None:
+            persisted = load_persisted_test_history(
+                history_path=active_settings.test_history_path,
+                junit_dir=active_settings.junit_reports_dir,
+            )
+            synthetic = build_synthetic_training_history() if cfg.use_benchmark_history else []
+            history = [*persisted, *synthetic]
+            selection_service = TestSelectionService(
+                historical_records=history,
+                model_path=active_settings.test_model_path,
+            )
+
+        selection = selection_service.select_tests(sel_req)
+    return selection, proposed_fix, affected, linked_change_id, git_summary
+
+
+def run_fix_validation(
+    report: Report,
+    req: ValidateReportRequest | None = None,
+    *,
+    runner: IsolatedTestRunner | None = None,
+    selection_service: TestSelectionService | None = None,
+    settings: Settings | None = None,
+) -> ValidationReport:
+    """Connect Aegis Investigate -> Fix proposal -> ML test selection -> Isolated execution."""
+    import time
+
+    cfg = req or ValidateReportRequest()
+    active_settings = settings or get_settings()
+    selection, proposed_fix, affected, linked_change_id, git_summary = prepare_validation(
+        report, cfg, selection_service=selection_service, settings=active_settings)
+    if cfg.plan_id and cfg.plan_id != selection.plan_id:
+        raise StalePlan("Plan changed. Generate a new preview.")
+    started = time.perf_counter()
     test_runner = runner or IsolatedTestRunner(timeout_seconds=cfg.timeout_seconds)
-    results, env_meta = test_runner.execute_selected(selection.selected_tests)
+    try:
+        results, env_meta = test_runner.execute_selected(selection.selected_tests)
+    except (OSError, TimeoutError):
+        results, env_meta = [], {"execution": "unavailable"}
 
     baseline_res = list(cfg.baseline_results)
     baseline_source: Literal["supplied", "previous_run"] = "supplied"
@@ -327,9 +367,27 @@ def run_fix_validation(
             frontend_evidence_id=frontend_evidence,
         )
 
+    integrated = bool(selection.plan_id)
+    scope = "legacy"
+    warnings = []
+    if integrated:
+        scope = "isolated_payment_fixture" if checkout else "baseline"
+        executed = {r.selected_test_id or r.test_id for r in results}
+        missing = {t.test_id for t in selection.selected_tests} - executed
+        if missing:
+            warnings.append("No result for " + ", ".join(sorted(missing)))
+        if selection.review_required:
+            warnings.append("Review required. Check protected deferrals, metadata and budget.")
+        if not checkout:
+            warnings.append("Baseline only. No candidate correction was applied.")
+        else:
+            warnings.append("Synthetic checkout fixture verifies the candidate pool only. Project tests run against the checkout.")
+        if skipped or missing or not checkout or selection.review_required:
+            incomplete += len(missing) + skipped
+            selection.review_required = True
     if failed > 0 or (checkout and checkout.status == "fail"):
         overall: str = "fail"
-    elif incomplete > 0 or passed == 0 or (
+    elif selection.review_required or incomplete > 0 or passed == 0 or (
         checkout and checkout.status == "incomplete"
     ):
         overall = "incomplete"
@@ -341,10 +399,16 @@ def run_fix_validation(
         f"{skipped} skipped, {incomplete} incomplete across {len(selection.selected_tests)} "
         f"selected target(s) ({total_dur} ms)."
     )
+    if selection.deferred_protected_tests:
+        summary += f" {len(selection.deferred_protected_tests)} protected targets deferred. Review the budget."
     if checkout is not None:
         summary += f" Checkout regression: {checkout.status}."
 
     validation = ValidationReport(
+        validation_scope=scope,
+        candidate_id=proposed_fix.fix_id if checkout else None,
+        warnings=warnings,
+        wall_time_ms=round((time.perf_counter()-started)*1000, 2),
         report_id=report.id,
         proposed_fix=proposed_fix,
         affected_services=affected,
@@ -368,7 +432,7 @@ def run_fix_validation(
     if active_settings.test_history_path:
         try:
             append_validation_history(active_settings.test_history_path, report, validation)
-            if active_settings.test_model_path:
+            if active_settings.test_model_path and not integrated:
                 retrain_selection_model(
                     history_path=active_settings.test_history_path,
                     junit_dir=active_settings.junit_reports_dir,
