@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -19,12 +20,55 @@ from .base import Collector
 
 
 def _infer_db_latency_ms(span: dict[str, Any], tags: dict[str, Any]) -> tuple[float | None, str | None]:
-    db_system = tags.get("db.system") or tags.get("db.type")
+    db_system = tags.get("db.system.name") or tags.get("db.system") or tags.get("db.type")
     op = str(span.get("operationName") or "").lower()
     if db_system or "sql" in op or "db" in op or "postgres" in op or "query" in op:
         dur_ms = round(float(span.get("duration", 0) or 0) / 1000.0, 2)
         return dur_ms, str(db_system or "sql")
     return None, None
+
+
+def _v3_traces(response_text: str) -> list[dict[str, Any]]:
+    """Normalize Jaeger's streamed OTLP JSON for the existing trace parser."""
+    traces: dict[str, dict[str, Any]] = {}
+    for line in response_text.splitlines():
+        if not line.strip():
+            continue
+        message = json.loads(line)
+        if "error" in message:
+            raise ValueError("Jaeger v3 returned a query error.")
+        for resource in message["result"].get("resourceSpans", []):
+            service = next(
+                (attr["value"]["stringValue"] for attr in resource.get("resource", {}).get("attributes", [])
+                 if attr["key"] == "service.name"),
+                None,
+            )
+            for scope in resource.get("scopeSpans", []):
+                for span in scope.get("spans", []):
+                    trace_id = span["traceId"]
+                    trace = traces.setdefault(trace_id, {"traceID": trace_id, "spans": []})
+                    start_ns = int(span["startTimeUnixNano"])
+                    duration_ns = int(span["endTimeUnixNano"]) - start_ns
+                    tags = [
+                        {"key": attr["key"], "value": next(iter(attr["value"].values()), None)}
+                        for attr in span.get("attributes", [])
+                    ]
+                    status = span.get("status", {})
+                    if status.get("code") in (2, "STATUS_CODE_ERROR"):
+                        tags.extend([
+                            {"key": "error", "value": True},
+                            {"key": "error.message", "value": status.get("message")},
+                        ])
+                    trace["spans"].append({
+                        "spanID": span["spanId"],
+                        "parentSpanID": span.get("parentSpanId"),
+                        "serviceName": service,
+                        "operationName": span["name"],
+                        "startTime": start_ns // 1000,
+                        "duration": duration_ns / 1000,
+                        "tags": tags,
+                    })
+    return list(traces.values())
 
 
 class JaegerTraceCollector(Collector):
@@ -122,14 +166,34 @@ class JaegerTraceCollector(Collector):
             }
 
         with httpx.Client(timeout=timeout) as client:
-            resp = self._http_get(
-                client,
-                f"{base}/api/traces",
-                params=params,
-            )
-            payload = resp.json()
-
-        traces = payload.get("data", []) if isinstance(payload, dict) else []
+            try:
+                resp = self._http_get(client, f"{base}/api/traces", params=params)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+                start, end = self._incident_window(incident)
+                try:
+                    resp = self._http_get(
+                        client, f"{base}/api/v3/traces",
+                        params={
+                            "query.serviceName": service,
+                            "query.numTraces": 20,
+                            "query.startTimeMin": start.isoformat(),
+                            "query.startTimeMax": end.isoformat(),
+                        },
+                    )
+                except httpx.HTTPStatusError as v3_error:
+                    response = v3_error.response
+                    if (
+                        response.status_code != 404
+                        or "No traces found" not in response.text
+                    ):
+                        raise
+                    traces = []
+                else:
+                    traces = _v3_traces(resp.text)
+            else:
+                traces = resp.json()["data"]
         if not traces:
             return [
                 Evidence(

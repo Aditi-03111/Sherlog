@@ -106,7 +106,7 @@ def require_api_auth(request: Request) -> None:
         return
 
     provided = extract_bearer_or_api_key(request)
-    if not provided or not hmac.compare_digest(provided, configured_token):
+    if not provided or not hmac.compare_digest(provided.encode("utf-8"), configured_token.encode("utf-8")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing API authentication token.",
@@ -123,7 +123,7 @@ def emit_audit_event(
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Create and log a redacted structured audit record."""
-    secrets = collect_runtime_secrets(settings)
+    secrets = collect_runtime_secrets(settings or get_settings())
     payload = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "event_type": event_type,

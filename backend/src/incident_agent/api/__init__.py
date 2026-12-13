@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from functools import wraps
+from threading import Lock
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import PlainTextResponse
 
@@ -58,6 +61,17 @@ from ..validate import (
 )
 
 router = APIRouter()
+_REPORT_UPDATE_LOCKS = tuple(Lock() for _ in range(64))
+
+
+def _serialize_report_update(endpoint):
+    """Protect read/modify/save operations in the Workbench's single worker."""
+    @wraps(endpoint)
+    def locked(report_id: str, *args, **kwargs):
+        with _REPORT_UPDATE_LOCKS[hash(report_id) % len(_REPORT_UPDATE_LOCKS)]:
+            return endpoint(report_id, *args, **kwargs)
+
+    return locked
 
 
 @router.get("/health", tags=["system"])
@@ -77,7 +91,7 @@ def health(response: Response) -> dict:
         "app_env": settings.app_env,
         "auth_enabled": bool(settings.api_auth_token),
         "mock_mode": settings.mock_mode,
-        "llm_provider": settings.effective_provider(),
+        "llm_provider": settings.llm_provider if settings.provider_issue() else settings.effective_provider(),
         "configured_llm_provider": settings.llm_provider,
         "provider_issue": settings.provider_issue(),
         "storage_backend": store.backend_name(),
@@ -171,6 +185,7 @@ def get_report_markdown(report_id: str) -> PlainTextResponse:
     tags=["incidents"],
     dependencies=[Depends(require_api_auth)],
 )
+@_serialize_report_update
 def approve_report(report_id: str, req: ApprovalRequest) -> Report:
     """Human-in-the-loop gate. Nothing auto-executes; this records approval."""
     store = get_store()
@@ -362,6 +377,7 @@ def retrain_validate_model(
     tags=["validate"],
     dependencies=[Depends(require_api_auth)],
 )
+@_serialize_report_update
 def validate_report_fix(
     report_id: str,
     req: ValidateReportRequest | None = None,
@@ -418,6 +434,7 @@ def get_report_validation(report_id: str) -> ValidationReport:
     tags=["remediate"],
     dependencies=[Depends(require_api_auth)],
 )
+@_serialize_report_update
 def get_remediation_plan(report_id: str) -> RemediationPlan:
     """Build or retrieve the structured remediation plan, config diff, and validation status."""
     store = get_store()
@@ -435,6 +452,7 @@ def get_remediation_plan(report_id: str) -> RemediationPlan:
     tags=["remediate"],
     dependencies=[Depends(require_api_auth)],
 )
+@_serialize_report_update
 def dry_run_remediation(
     report_id: str,
     actor: str = Query("sre-operator"),
@@ -455,6 +473,7 @@ def dry_run_remediation(
     tags=["remediate"],
     dependencies=[Depends(require_api_auth)],
 )
+@_serialize_report_update
 def decide_remediation(
     report_id: str,
     req: RemediationDecisionRequest,
@@ -479,6 +498,7 @@ def decide_remediation(
     tags=["remediate"],
     dependencies=[Depends(require_api_auth)],
 )
+@_serialize_report_update
 def execute_report_remediation(
     report_id: str,
     req: RemediationExecuteRequest,

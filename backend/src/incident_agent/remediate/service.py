@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Optional
 
+from ..config import get_settings
 from ..eval.payment_demo import verify_payment_recovery
 from ..models import (
     RemediationAuditRecord,
@@ -18,7 +19,7 @@ from ..models import (
     RemediationType,
     Report,
 )
-from ..security import emit_audit_event, redact_secrets
+from ..security import collect_runtime_secrets, emit_audit_event, redact_secrets
 from ..validate.pipeline import generate_proposed_fix
 
 ALLOWLISTED_ACTIONS_BY_TYPE: dict[RemediationType, Optional[str]] = {
@@ -285,7 +286,7 @@ def build_or_refresh_remediation_plan(report: Report) -> RemediationPlan:
 def preview_dry_run(report: Report, actor: str = "sre-operator") -> RemediationPlan:
     """Generate a dry-run preview without executing any infrastructure change."""
     plan = build_or_refresh_remediation_plan(report)
-    clean_actor = redact_secrets(actor)
+    clean_actor = redact_secrets(actor, collect_runtime_secrets(get_settings()))
     if plan.execution_status == "not_executed":
         plan.execution_status = "dry_run_only"
     plan.audit_records.append(
@@ -316,8 +317,9 @@ def record_remediation_decision(
     plan = build_or_refresh_remediation_plan(report)
     if plan.execution_status == "executed":
         raise RemediationGateError("A decision has already been executed for this report.")
-    clean_actor = redact_secrets(req.approver)
-    clean_note = redact_secrets(req.note)
+    secrets = collect_runtime_secrets(get_settings())
+    clean_actor = redact_secrets(req.approver, secrets)
+    clean_note = redact_secrets(req.note, secrets)
 
     if (
         req.approved
@@ -395,7 +397,7 @@ def execute_remediation(
     if plan.execution_status == "executed":
         return plan
 
-    clean_actor = redact_secrets(req.actor)
+    clean_actor = redact_secrets(req.actor, collect_runtime_secrets(get_settings()))
 
     if plan.approval_status == "rejected":
         plan.execution_status = "blocked_rejected"
