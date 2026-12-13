@@ -1,0 +1,242 @@
+{
+  "version": 2,
+  "seed": 260213,
+  "source": "synthetic catalog replay; no production data",
+  "generator": "incident_agent.eval.history_v2",
+  "sha256": "6ebcad49a9ffafe743b5256af5db48f1a0e8cdd01b077409f3735f4af8ddae0e",
+  "scenario_weights": {
+    "single": 24,
+    "multi": 14,
+    "downstream": 12,
+    "new_module": 10,
+    "infrastructure": 8,
+    "refactor": 10,
+    "flaky": 5,
+    "environment": 4,
+    "accumulation": 8,
+    "recovery": 5
+  },
+  "split_seeds": {
+    "train": 260213,
+    "validation": 260214,
+    "test": 260215
+  },
+  "splits": {
+    "train": {
+      "counts": {
+        "commits": 400,
+        "single": 99,
+        "injections": 139,
+        "severity_high": 83,
+        "rows": 4870,
+        "relevant": 986,
+        "irrelevant": 3884,
+        "outcome_passed": 4202,
+        "cause_clean": 4202,
+        "relevant_pass": 467,
+        "irrelevant_nonpass": 149,
+        "relevant_unselected": 191,
+        "irrelevant_selected": 1250,
+        "outcome_failed": 579,
+        "cause_flake": 81,
+        "multi": 57,
+        "severity_medium": 138,
+        "refactor": 39,
+        "severity_low": 160,
+        "accumulation": 34,
+        "cause_defect": 498,
+        "new_module": 37,
+        "environment": 18,
+        "outcome_error": 89,
+        "cause_environment": 89,
+        "flaky": 18,
+        "downstream": 46,
+        "infrastructure": 31,
+        "severity_critical": 19,
+        "recovery": 21
+      },
+      "feature_variance": {
+        "file_overlap_score": 0.055958388,
+        "service_match": 0.217570424,
+        "dependency_match": 0.24989459,
+        "component_token_jaccard": 0.006868658,
+        "historical_fail_rate": 0.004149715,
+        "recent_failure_flag": 0.118202674,
+        "co_failure_rate": 0.011992661,
+        "high_risk_change": 0.04294697,
+        "incident_risk_score": 0.030421691,
+        "ui_relevance": 0.016157255,
+        "duration_log_ms": 2.132502393
+      },
+      "unique_inputs": 315,
+      "files_not_in_training": 0,
+      "positive_fraction": 0.202464,
+      "history": {
+        "previous_failures": {
+          "min": 0,
+          "max": 79,
+          "distinct": 80
+        },
+        "historical_failure_rate": {
+          "min": 0.0,
+          "max": 1.0,
+          "distinct": 2660
+        },
+        "previous_flakes": {
+          "min": 0,
+          "max": 27,
+          "distinct": 28
+        },
+        "defect_history": {
+          "min": 0,
+          "max": 66,
+          "distinct": 67
+        }
+      }
+    },
+    "validation": {
+      "counts": {
+        "commits": 100,
+        "accumulation": 10,
+        "injections": 38,
+        "severity_low": 23,
+        "rows": 1370,
+        "relevant": 265,
+        "irrelevant": 1105,
+        "outcome_passed": 1244,
+        "cause_clean": 1244,
+        "relevant_pass": 161,
+        "irrelevant_nonpass": 22,
+        "relevant_unselected": 68,
+        "irrelevant_selected": 359,
+        "single": 14,
+        "severity_medium": 39,
+        "outcome_failed": 115,
+        "cause_defect": 98,
+        "refactor": 17,
+        "new_module": 9,
+        "severity_critical": 10,
+        "recovery": 7,
+        "infrastructure": 10,
+        "environment": 2,
+        "outcome_error": 11,
+        "cause_environment": 11,
+        "flaky": 6,
+        "cause_flake": 17,
+        "multi": 12,
+        "downstream": 13,
+        "severity_high": 28
+      },
+      "feature_variance": {
+        "file_overlap_score": 0.051063601,
+        "service_match": 0.203633651,
+        "dependency_match": 0.247237999,
+        "component_token_jaccard": 0.00652062,
+        "historical_fail_rate": 0.003933849,
+        "recent_failure_flag": 0.067664766,
+        "co_failure_rate": 0.008085256,
+        "high_risk_change": 0.05562843,
+        "incident_risk_score": 0.032174056,
+        "ui_relevance": 0.019319623,
+        "duration_log_ms": 1.917541221
+      },
+      "unique_inputs": 99,
+      "files_not_in_training": 50,
+      "positive_fraction": 0.193431,
+      "history": {
+        "previous_failures": {
+          "min": 0,
+          "max": 79,
+          "distinct": 14
+        },
+        "historical_failure_rate": {
+          "min": 0.0,
+          "max": 0.1975,
+          "distinct": 13
+        },
+        "previous_flakes": {
+          "min": 0,
+          "max": 27,
+          "distinct": 9
+        },
+        "defect_history": {
+          "min": 0,
+          "max": 66,
+          "distinct": 11
+        }
+      }
+    },
+    "test": {
+      "counts": {
+        "commits": 200,
+        "single": 41,
+        "injections": 75,
+        "severity_low": 64,
+        "rows": 2960,
+        "relevant": 490,
+        "irrelevant": 2470,
+        "outcome_passed": 2640,
+        "cause_clean": 2640,
+        "relevant_pass": 265,
+        "irrelevant_nonpass": 95,
+        "relevant_unselected": 62,
+        "irrelevant_selected": 741,
+        "refactor": 24,
+        "severity_critical": 11,
+        "accumulation": 15,
+        "severity_medium": 79,
+        "outcome_failed": 268,
+        "cause_defect": 213,
+        "multi": 23,
+        "recovery": 8,
+        "cause_flake": 55,
+        "infrastructure": 19,
+        "environment": 8,
+        "outcome_error": 52,
+        "cause_environment": 52,
+        "downstream": 32,
+        "severity_high": 46,
+        "new_module": 16,
+        "flaky": 14
+      },
+      "feature_variance": {
+        "file_overlap_score": 0.04760058,
+        "service_match": 0.216595028,
+        "dependency_match": 0.231738495,
+        "component_token_jaccard": 0.007340119,
+        "historical_fail_rate": 0.004699839,
+        "recent_failure_flag": 0.063002191,
+        "co_failure_rate": 0.008550728,
+        "high_risk_change": 0.046891435,
+        "incident_risk_score": 0.027141867,
+        "ui_relevance": 0.014315993,
+        "duration_log_ms": 1.787333744
+      },
+      "unique_inputs": 187,
+      "files_not_in_training": 91,
+      "positive_fraction": 0.165541,
+      "history": {
+        "previous_failures": {
+          "min": 0,
+          "max": 79,
+          "distinct": 14
+        },
+        "historical_failure_rate": {
+          "min": 0.0,
+          "max": 0.1975,
+          "distinct": 13
+        },
+        "previous_flakes": {
+          "min": 0,
+          "max": 27,
+          "distinct": 9
+        },
+        "defect_history": {
+          "min": 0,
+          "max": 66,
+          "distinct": 11
+        }
+      }
+    }
+  }
+}
