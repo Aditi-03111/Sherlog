@@ -180,3 +180,9 @@ Measured separately via `probe_live_gemini_concurrency(..., concurrency=3)` with
 - **Isolated remediation target:** `Remediate` executes allowlisted actions only against `IsolatedDemoTarget` (now shared across replicas via Redis) rather than mutating a live Kubernetes cluster.
 - **External Kubernetes / Jenkins targets:** Client/SDK paths are verified against `FaultTelemetryServer` HTTP/K8s mocks; connecting to external Kubernetes (`KUBECONFIG`) or Jenkins (`JENKINS_URL`) clusters requires operator credentials.
 - **Future Scaling Roadmap:** Add an automatic visibility-timeout reaper for abandoned `running` jobs, run Nginx/Ingress behind TLS with OIDC RBAC, tune Gunicorn/Uvicorn worker counts per CPU core, and use dedicated Postgres read replicas + PgBouncer when scaling beyond dozens of worker pods.
+
+## Phase 6 application integration
+
+See [the integration guide](ML_INTEGRATION.md). Historical synthetic performance should
+never be shown as measured results from a live validation. The demo uses a single
+locally fitted artifact. Its calibration and policy are distinct from the five-seed study.

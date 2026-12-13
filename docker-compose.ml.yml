@@ -1,0 +1,40 @@
+x-phase6: &phase6
+    env_file:
+      - ./ops/phase6.pin
+    environment:
+      MOCK_MODE: "true"
+      LLM_PROVIDER: mock
+      AEGIS_ML_ENABLED: "true"
+      AEGIS_ML_STRATEGY: auto
+      AEGIS_ML_MODEL_PATH: validate.joblib
+      AEGIS_ML_DEFAULT_BUDGET_SECONDS: "30"
+      AEGIS_ML_CALIBRATION_ENABLED: "false"
+    volumes:
+      - type: bind
+        source: ./backend/ml_artifacts/validate.joblib
+        target: /app/backend/ml_artifacts/validate.joblib
+        read_only: true
+        bind:
+          create_host_path: false
+services:
+  worker:
+    <<: *phase6
+  app:
+    <<: *phase6
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, os, sys, urllib.request as http;
+          token = os.getenv("API_AUTH_TOKEN");
+          req = http.Request("http://127.0.0.1:8000/validate/model",
+          headers={"Authorization": "Bearer " + token} if token else {});
+          model = json.load(http.urlopen(req, timeout=8));
+          sys.exit(0 if model["enabled"] and model["available"] and
+          model["version"] == os.environ["AEGIS_ML_SHA256"][:12] else 1)
+      timeout: 10s
+      interval: 30s
+      start_period: 30s
+      retries: 3

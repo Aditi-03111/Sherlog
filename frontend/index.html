@@ -647,6 +647,14 @@
                 </div>
               </div>
 
+              <div id="plan-controls" class="remediate-action-bar" hidden>
+                <label>Strategy <select id="plan-strategy"><option value="auto">Auto ML</option><option value="deterministic">Deterministic</option></select></label>
+                <label>Seconds <input id="plan-budget" type="number" min="0" max="3600" value="30" required step="0.001"></label>
+                <label>Top K <input id="plan-count" type="number" min="0" max="1000000" placeholder="Any"></label>
+                <button type="button" id="preview-plan" class="btn btn-secondary btn-sm">Generate test plan</button>
+                <span id="plan-health" role="status"></span>
+              </div>
+              <section id="plan-details" aria-live="polite" hidden></section>
               <div id="validate-progress" class="form-feedback" role="status" aria-live="polite" hidden></div>
 
               <div id="validate-empty-hint" class="empty-hint">

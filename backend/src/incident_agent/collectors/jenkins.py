@@ -33,7 +33,9 @@ class JenkinsCollector(Collector):
         if self.settings.jenkins_user and self.settings.jenkins_token:
             auth = (self.settings.jenkins_user, self.settings.jenkins_token)
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
-        with httpx.Client(timeout=timeout, auth=auth) as client:
+        from .base import local_fixture_options
+
+        with httpx.Client(**local_fixture_options(base), timeout=timeout, auth=auth) as client:
             resp = self._http_get(
                 client, f"{base}/api/json?tree=jobs[name,lastBuild[number,result,timestamp]]"
             )

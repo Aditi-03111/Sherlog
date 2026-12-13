@@ -76,7 +76,9 @@ class PrometheusCollector(Collector):
         }
         evidence: list[Evidence] = []
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
-        with httpx.Client(timeout=timeout) as client:
+        from .base import local_fixture_options
+
+        with httpx.Client(**local_fixture_options(base), timeout=timeout) as client:
             for metric, promql in queries.items():
                 params = {"query": promql}
                 if incident.incident_timestamp is not None:

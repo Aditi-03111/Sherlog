@@ -114,6 +114,13 @@ class KubernetesCollector(Collector):
                     )
                 else:
                     config.load_incluster_config(client_configuration=cfg)
+                # The local fault fixture serves Kubernetes and Prometheus together.
+                if (
+                    self.settings.kubeconfig
+                    and (self.settings.prometheus_url or "").startswith("http://127.0.0.1:")
+                    and cfg.host.rstrip("/") + "/prometheus" == self.settings.prometheus_url
+                ):
+                    cfg.proxy = None
                 api_client = client.ApiClient(configuration=cfg)
             except TypeError:
                 api_client = None

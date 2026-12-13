@@ -320,9 +320,20 @@ class TestSelectionRequest(BaseModel):
     linked_evidence_refs: list[str] = Field(default_factory=list)
     code_change_metadata: dict[str, Any] = Field(default_factory=dict)
     previous_failures: list[str] = Field(default_factory=list)
-    budget_ms: Optional[float] = None
-    max_tests: Optional[int] = None
+    selection_strategy: Optional[Literal["auto", "deterministic"]] = None
+    budget_ms: Optional[float] = Field(None, ge=0, le=3600000, allow_inf_nan=False)
+    max_tests: Optional[int] = Field(None, ge=0, le=1000000)
     include_playwright: bool = True
+
+
+    @field_validator("code_change_metadata")
+    @classmethod
+    def valid_magnitude(cls, value):
+        if "change_magnitude" in value:
+            n = value["change_magnitude"]
+            if type(n) not in (float, int) or not 0 <= n < float("inf"):
+                raise ValueError("Invalid change magnitude")
+        return value
 
 
 class SelectedTest(BaseModel):
@@ -333,6 +344,10 @@ class SelectedTest(BaseModel):
     target: str
     services: list[str] = Field(default_factory=list)
     relevance_score: float = Field(ge=0.0, le=1.0)
+    protected: bool = False
+    risk_score: float = 0.
+    dependency_impact: bool = False
+    historical_defect_rate: Optional[float] = None
     priority_rank: int = 1
     estimated_duration_ms: float = 150.0
     reasons: list[str] = Field(default_factory=list)
@@ -363,7 +378,22 @@ class TestSelectionResult(BaseModel):
     __test__ = False
     model_config = ConfigDict(protected_namespaces=())
 
-    selection_mode: Literal["sklearn_logistic", "deterministic_fallback"] = "deterministic_fallback"
+    model_version: Optional[str] = None
+    plan_id: Optional[str] = None
+    calibrated: bool = False
+    history_source: Optional[str] = None
+    selection_strategy: str = "legacy"
+    budget_ms: Optional[int] = None
+    estimated_full_duration_ms: Optional[float] = None
+    protected_tests: list[str] = Field(default_factory=list)
+    deferred_tests: list[str] = Field(default_factory=list)
+    deferred_details: list[SelectedTest] = Field(default_factory=list)
+    deferred_protected_tests: list[str] = Field(default_factory=list)
+    excluded_tests: list[str] = Field(default_factory=list)
+    unknown_duration: list[str] = Field(default_factory=list)
+    missing_metadata: list[str] = Field(default_factory=list)
+    review_required: bool = False
+    selection_mode: Literal["v2_relevance", "sklearn_logistic", "deterministic_fallback"] = "deterministic_fallback"
     model_name: str = "deterministic-heuristic-v1"
     fallback_reason: Optional[str] = None
     high_risk_change: bool = False
@@ -472,6 +502,9 @@ class PaymentCheckoutValidation(BaseModel):
 class ValidationReport(BaseModel):
     """End-to-end Aegis Validate result linking diagnosis, test selection, and isolated runs."""
 
+    validation_scope: Literal["legacy", "baseline", "isolated_payment_fixture"] = "legacy"
+    candidate_id: Optional[str] = None
+    wall_time_ms: Optional[float] = None
     validation_id: str = Field(default_factory=lambda: _new_id("val"))
     report_id: str
     proposed_fix: ProposedFix
@@ -503,8 +536,10 @@ class ValidationReport(BaseModel):
 class ValidateReportRequest(BaseModel):
     """Optional overrides when running fix validation for a stored Report."""
 
-    budget_ms: Optional[float] = None
-    max_tests: Optional[int] = 4
+    selection_strategy: Optional[Literal["auto", "deterministic"]] = None
+    plan_id: Optional[str] = Field(None, pattern="^[0-9a-f]{64}$")
+    budget_ms: Optional[float] = Field(None, ge=0, le=3600000, allow_inf_nan=False)
+    max_tests: Optional[int] = Field(4, ge=0, le=1000000)
     timeout_seconds: float = Field(55.0, ge=2.0, le=120.0)
     use_benchmark_history: bool = True
     include_playwright: bool = True
@@ -533,6 +568,17 @@ class RemediationAuditRecord(BaseModel):
     details: str = ""
 
 
+class ValidationHandoff(BaseModel):
+    validation_id: str
+    candidate_id: Optional[str]
+    scope: str
+    strategy: str
+    selected: list[str]
+    deferred_protected: list[str]
+    review_required: bool
+    results: list[TestCaseResult]
+
+
 class RemediationPlan(BaseModel):
     """Structured human-gated remediation plan, preview, validation state, and audit trail."""
 
@@ -552,6 +598,7 @@ class RemediationPlan(BaseModel):
     rollback_plan: str = ""
     validation_status: Literal["not_run", "pass", "fail", "incomplete"] = "not_run"
     validation_warning: Optional[str] = None
+    validation_summary: Optional[ValidationHandoff] = None
     approval_status: Literal["pending", "approved", "rejected"] = "pending"
     approved_by: Optional[str] = None
     approved_at: Optional[datetime] = None
@@ -682,6 +729,7 @@ class Report(BaseModel):
     trace_summary: Optional[TraceSummary] = None
     change_attribution: Optional[ChangeAttributionReport] = None
     validation_report: Optional[ValidationReport] = None
+    validation_history: list[ValidationReport] = Field(default_factory=list)
     remediation_plan: Optional[RemediationPlan] = None
     payment_demo_recovery: Optional[PaymentDemoRecovery] = None
     duration_ms: Optional[int] = None

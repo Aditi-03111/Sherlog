@@ -135,6 +135,10 @@ def process_job(
                     else None
                 )
                 validation = run_fix_validation(report, req=val_req, settings=cfg)
+                if report.validation_report:
+                    report.validation_history = [
+                        *report.validation_history[-9:], report.validation_report
+                    ]
                 report.validation_report = validation
                 if report.remediation_plan is not None:
                     build_or_refresh_remediation_plan(report)

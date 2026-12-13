@@ -2152,3 +2152,21 @@ dialog::backdrop {
   color: var(--bg);
 }
 
+
+#plan-controls { flex-wrap:wrap; margin-block:1rem; gap:.85rem; align-items:center; }
+#plan-controls[hidden], #plan-details[hidden] {display:none}
+#plan-controls input, #plan-controls select {font:inherit; color:inherit; background:transparent; border:1px solid currentColor; border-radius:.4rem; padding:.4rem;}
+#plan-controls input {width:6rem}
+#plan-controls option {color:CanvasText; background:Canvas}
+#plan-details {margin:1rem 0; overflow-wrap:anywhere;}
+.plan-scroll {overflow-x:auto;}
+.plan-table {font-size:.87rem; width:100%; border-collapse:collapse; text-align:left;}
+.plan-table td, .plan-table th {padding:.6rem; border-bottom:1px solid #8899aa55; min-width:5rem;}
+.plan-table td:first-child {min-width:14rem}
+.plan-table summary {cursor:pointer;}
+
+#plan-details > .form-feedback {display:block; margin:.75rem 0; line-height:1.5}
+#plan-details > p {line-height:1.55; margin:.25rem 0}
+#plan-health {font-size:.85rem}
+#plan-controls {justify-content:flex-start;}
+#plan-controls label {display:flex; gap:.45rem; align-items:center;}

@@ -169,6 +169,8 @@ class TestSelectionService:
     """Scikit-learn test relevance predictor with explainable contributions and fallback."""
 
     __test__ = False
+    default_threshold = 0.45
+    include_duration_feature = False
 
     def __init__(
         self,
@@ -176,8 +178,12 @@ class TestSelectionService:
         test_catalog: list[CandidateTest] | None = None,
         historical_records: list[TestHistoryRecord] | None = None,
         min_training_samples: int = 12,
+        regularization_c: float = 1.0,
         model_path: str | Path | None = None,
     ) -> None:
+        if not 0 < regularization_c < float('inf'):
+            raise ValueError('Invalid regularization')
+        self.regularization_c = regularization_c
         self.catalog = list(test_catalog or default_test_catalog())
         self.catalog_by_id = {c.test_id: c for c in self.catalog}
         self.historical_records = list(historical_records or [])
@@ -277,7 +283,7 @@ class TestSelectionService:
                 # Keep duration out of failure-probability fitting so slow tests are
                 # not falsely assumed more likely to fail; duration still governs cost
                 # budgeting and value-density tie-breaking in `_finalize_selection`.
-                model_vec = [*vec[:-1], 0.0]
+                model_vec = vec if self.include_duration_feature else [*vec[:-1], 0.0]
                 X.append(model_vec)
                 y.append(1 if rec.outcome in ("failed", "error") else 0)
 
@@ -316,6 +322,7 @@ class TestSelectionService:
                     "clf",
                     LogisticRegression(
                         max_iter=500,
+                        C=self.regularization_c,
                         class_weight="balanced",
                         random_state=42,
                     ),
@@ -331,7 +338,12 @@ class TestSelectionService:
         request: TestSelectionRequest,
         *,
         include_baseline_eval: bool = False,
+        ml_threshold: float | None = None,
     ) -> TestSelectionResult:
+        if ml_threshold is None:
+            ml_threshold = self.default_threshold
+        if not 0 <= ml_threshold <= 1:
+            raise ValueError("Invalid ML threshold")
         history = HistoryIndex.from_records(self.historical_records)
         if self._pipeline is None:
             result = self.deterministic.select(
@@ -358,7 +370,7 @@ class TestSelectionService:
                 meta: list[tuple[CandidateTest, list[str]]] = []
                 for cand in eligible:
                     vec, _, reasons = extract_feature_vector(cand, request, history)
-                    vecs.append([*vec[:-1], 0.0])
+                    vecs.append(vec if self.include_duration_feature else [*vec[:-1], 0.0])
                     meta.append((cand, reasons))
 
                 probs = self._pipeline.predict_proba(vecs)[:, 1]
@@ -392,7 +404,7 @@ class TestSelectionService:
                 selection_mode="sklearn_logistic",
                 model_name="sklearn-logistic-regression-v1",
                 fallback_reason=None,
-                threshold=0.45,
+                threshold=ml_threshold,
             )
 
         if include_baseline_eval and self.historical_records:

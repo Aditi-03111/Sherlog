@@ -149,7 +149,9 @@ class GitHubCollector(Collector):
         per_page = 15 if getattr(self, "_lookback_minutes", 15) > 15 else 5
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
 
-        with httpx.Client(timeout=timeout, headers=headers) as client:
+        from .base import local_fixture_options
+
+        with httpx.Client(**local_fixture_options(api_base), timeout=timeout, headers=headers) as client:
             resp = self._http_get(
                 client,
                 f"{api_base}/repos/{repo}/commits",

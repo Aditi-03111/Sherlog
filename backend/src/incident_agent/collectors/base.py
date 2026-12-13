@@ -195,3 +195,16 @@ class Collector(ABC):
     def _collect_live(self, incident: Incident) -> list[Evidence]:
         """Collect real evidence when implemented for this integration."""
         raise NotImplementedError(f"{self.name} does not implement live collection.")
+
+
+def local_fixture_options(base: str) -> dict:
+    """Direct HTTP only for loopback fixtures. Leave remote TLS and proxies intact."""
+    import ssl
+    from urllib.parse import urlsplit
+
+    url = urlsplit(base)
+    if url.scheme == "http" and url.hostname == "127.0.0.1":
+        # No redirects or TLS are needed for the embedded HTTP fixture server.
+        # This client context still requires verified certificates for any TLS.
+        return {"trust_env": False, "verify": ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)}
+    return {}
