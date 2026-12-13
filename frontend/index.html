@@ -787,12 +787,8 @@
                     <input type="text" id="remediate-note" placeholder="Rationale for approve / reject decision">
                   </div>
                 </div>
-                <label id="remediate-ack-wrap" class="checkbox-inline" hidden style="margin-top:0.5rem">
-                  <input type="checkbox" id="remediate-ack-fail">
-                  <span>Acknowledge failed validation warning before approving</span>
-                </label>
                 <div class="remediate-action-bar" style="margin-top:0.75rem">
-                  <button type="button" id="remediate-approve-btn" class="btn btn-primary btn-sm">
+                  <button type="button" id="remediate-approve-btn" class="btn btn-primary btn-sm" disabled>
                     Approve Remediation
                   </button>
                   <button type="button" id="remediate-reject-btn" class="btn btn-danger btn-sm">
@@ -957,6 +953,7 @@
         <strong id="approval-target-id"></strong>:
       </p>
       <div id="approval-proposed-box" class="approval-proposed-box"></div>
+      <p id="approval-validation-hint" class="dialog-intro" hidden>Approval requires a passing validation run.</p>
 
       <form id="approval-form" method="dialog">
         <fieldset class="field">
@@ -1013,6 +1010,6 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js?v=stage4-integration-1" defer></script>
+  <script src="/static/app.js?v=round2-approval-gate" defer></script>
 </body>
 </html>

@@ -59,6 +59,7 @@ def _build_isolated_env(repo_root: Path) -> dict[str, str]:
         "LANG",
         "LC_ALL",
         "PYTHONIOENCODING",
+        "PLAYWRIGHT_BROWSERS_PATH",
     ):
         if key in os.environ:
             env[key] = os.environ[key]
@@ -72,6 +73,10 @@ def _build_isolated_env(repo_root: Path) -> dict[str, str]:
     env["AEGIS_ISOLATED_TEST_SANDBOX"] = "1"
     env["LANGCHAIN_TRACING_V2"] = "false"
     env["LANGSMITH_TRACING"] = "false"
+    # Keep OpenBLAS/OMP single-threaded so scientific libs fit under POSIX RLIMIT_AS.
+    env["OPENBLAS_NUM_THREADS"] = "1"
+    env["OMP_NUM_THREADS"] = "1"
+    env["MKL_NUM_THREADS"] = "1"
     return env
 
 

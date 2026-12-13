@@ -117,6 +117,43 @@ def test_failed_validation_is_displayed_and_blocks_unacknowledged_approval(sampl
             report,
             RemediationDecisionRequest(approved=True, approver="bob", acknowledge_validation_failure=False),
         )
+    # Even explicit override acknowledgement cannot bypass failed validation.
+    with pytest.raises(RemediationGateError):
+        record_remediation_decision(
+            report,
+            RemediationDecisionRequest(approved=True, approver="bob", acknowledge_validation_failure=True),
+        )
+
+    # Incomplete and missing validation must also reject approval.
+    report.validation_report.status = "incomplete"
+    with pytest.raises(RemediationGateError):
+        record_remediation_decision(report, RemediationDecisionRequest(approved=True, approver="bob"))
+
+    report.validation_report = None
+    with pytest.raises(RemediationGateError):
+        record_remediation_decision(report, RemediationDecisionRequest(approved=True, approver="bob"))
+
+
+def _passing_validation(report):
+    fix = generate_proposed_fix(report)
+    return ValidationReport(
+        report_id=report.id,
+        proposed_fix=fix,
+        affected_services=[report.incident.service or "api"],
+        selection=TestSelectionResult(),
+        test_results=[
+            TestCaseResult(
+                test_id="backend/tests/test_store.py::test_pool",
+                runner="pytest",
+                status="passed",
+                duration_ms=10.0,
+            )
+        ],
+        status="pass",
+        passed_count=1,
+        failed_count=0,
+        summary="Validation PASS",
+    )
 
 
 def test_approved_allowlisted_remediation_executes_in_isolated_demo_with_audit(sample_incident):
@@ -124,6 +161,7 @@ def test_approved_allowlisted_remediation_executes_in_isolated_demo_with_audit(s
     from incident_agent.config import Settings
 
     report = run_investigation(sample_incident, Settings(mock_mode=True, llm_provider="mock"), use_langgraph=False)
+    report.validation_report = _passing_validation(report)
     demo_target = IsolatedDemoTarget()
     assert demo_target.get_service_state("api")["healthy"] is False
 
@@ -151,6 +189,15 @@ def test_approved_allowlisted_remediation_executes_in_isolated_demo_with_audit(s
     events = [a.event for a in executed.audit_records]
     assert events == ["plan_generated", "dry_run_previewed", "approved", "executed"]
 
+    # Duplicate execution returns idempotently without re-applying or adding audit rows.
+    duplicate = execute_remediation(
+        report,
+        RemediationExecuteRequest(actor="sre-oncall"),
+        demo_target=demo_target,
+    )
+    assert duplicate.executed_at == executed.executed_at
+    assert [a.event for a in duplicate.audit_records] == events
+
 
 def test_isolated_demo_target_persists_state_when_path_configured(tmp_path, sample_incident):
     from incident_agent.agent import run_investigation
@@ -159,6 +206,7 @@ def test_isolated_demo_target_persists_state_when_path_configured(tmp_path, samp
 
     state_file = tmp_path / "demo_state.json"
     report = run_investigation(sample_incident, Settings(mock_mode=True, llm_provider="mock"), use_langgraph=False)
+    report.validation_report = _passing_validation(report)
     target1 = get_demo_target(state_file)
     preview_dry_run(report, actor="alice")
     record_remediation_decision(report, RemediationDecisionRequest(approved=True, approver="alice"))

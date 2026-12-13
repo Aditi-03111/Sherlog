@@ -110,20 +110,123 @@ def test_get_report_404(client):
     assert resp.status_code == 404
 
 
-def test_approval_flow(client):
+def test_approval_flow(client, monkeypatch):
+    import os
+
+    if os.environ.get("AEGIS_ISOLATED_TEST_SANDBOX") == "1":
+        from incident_agent.models import TestCaseResult
+        from incident_agent.validate import IsolatedTestRunner
+
+        monkeypatch.setattr(
+            IsolatedTestRunner,
+            "execute_selected",
+            lambda self, targets: (
+                [TestCaseResult(test_id=targets[0].test_id, runner=targets[0].runner, status="passed")],
+                {"sandbox_mode": "nested_test_stub"},
+            ),
+        )
+
     created = client.post(
         "/investigate", json={"title": "latency spike", "service": "api"}
     ).json()
     report_id = created["id"]
 
+    blocked = client.post(
+        f"/reports/{report_id}/approval",
+        json={"approved": True, "note": "rolling back now"},
+    )
+    assert blocked.status_code == 409
+
+    val = client.post(
+        f"/reports/{report_id}/validate",
+        json={"max_tests": 1, "include_playwright": False},
+    )
+    assert val.status_code == 200, val.text
+    assert val.json()["status"] == "pass"
+
     resp = client.post(
         f"/reports/{report_id}/approval",
         json={"approved": True, "note": "rolling back now"},
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["approved"] is True
     assert any("approved" in line for line in body["timeline"])
+
+
+def test_direct_api_approval_and_execution_enforce_validation_gates(client, monkeypatch):
+    from incident_agent.models import TestCaseResult
+    from incident_agent.validate import IsolatedTestRunner
+
+    created = client.post(
+        "/investigate",
+        json={"title": "Production API latency increased to 8 seconds", "service": "api", "namespace": "production"},
+    ).json()
+    rid = created["id"]
+
+    # 1. Missing validation (not_run) -> blocked on both approval routes (even with override flag)
+    for path in (f"/reports/{rid}/approval", f"/reports/{rid}/remediation/decision"):
+        resp = client.post(
+            path,
+            json={"approved": True, "approver": "alice", "acknowledge_validation_failure": True},
+        )
+        assert resp.status_code == 409
+
+    # 2. Incomplete validation -> blocked on both approval routes
+    monkeypatch.setattr(
+        IsolatedTestRunner,
+        "execute_selected",
+        lambda self, targets: (
+            [TestCaseResult(test_id=targets[0].test_id, runner=targets[0].runner, status="incomplete")],
+            {},
+        ),
+    )
+    inc_val = client.post(f"/reports/{rid}/validate", json={"max_tests": 1, "include_playwright": False})
+    assert inc_val.status_code == 200 and inc_val.json()["status"] == "incomplete"
+    for path in (f"/reports/{rid}/approval", f"/reports/{rid}/remediation/decision"):
+        assert client.post(path, json={"approved": True, "approver": "alice"}).status_code == 409
+
+    # 3. Failed validation -> blocked even if acknowledge_validation_failure=True is sent directly
+    monkeypatch.setattr(
+        IsolatedTestRunner,
+        "execute_selected",
+        lambda self, targets: (
+            [TestCaseResult(test_id=targets[0].test_id, runner=targets[0].runner, status="failed")],
+            {},
+        ),
+    )
+    fail_val = client.post(f"/reports/{rid}/validate", json={"max_tests": 1, "include_playwright": False})
+    assert fail_val.status_code == 200 and fail_val.json()["status"] == "fail"
+    for path in (f"/reports/{rid}/approval", f"/reports/{rid}/remediation/decision"):
+        resp = client.post(
+            path,
+            json={"approved": True, "approver": "alice", "acknowledge_validation_failure": True},
+        )
+        assert resp.status_code == 409
+
+    # 4. Passed validation -> approval succeeds -> execution succeeds -> duplicate execution is idempotent
+    monkeypatch.setattr(
+        IsolatedTestRunner,
+        "execute_selected",
+        lambda self, targets: (
+            [TestCaseResult(test_id=targets[0].test_id, runner=targets[0].runner, status="passed")],
+            {},
+        ),
+    )
+    pass_val = client.post(f"/reports/{rid}/validate", json={"max_tests": 1, "include_playwright": False})
+    assert pass_val.status_code == 200 and pass_val.json()["status"] == "pass"
+
+    ok_approval = client.post(f"/reports/{rid}/approval", json={"approved": True, "approver": "alice"})
+    assert ok_approval.status_code == 200
+
+    first_exec = client.post(f"/reports/{rid}/remediation/execute", json={"actor": "alice"})
+    assert first_exec.status_code == 200
+    assert first_exec.json()["execution_status"] == "executed"
+
+    dup_exec = client.post(f"/reports/{rid}/remediation/execute", json={"actor": "alice"})
+    assert dup_exec.status_code == 200
+    assert dup_exec.json()["executed_at"] == first_exec.json()["executed_at"]
+    assert len(dup_exec.json()["audit_records"]) == len(first_exec.json()["audit_records"])
 
 
 def test_list_reports_empty(client):

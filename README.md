@@ -61,7 +61,7 @@
 
 ### Module 3 — Aegis Remediate & Security
 - **Human-Controlled Gate:** Builds structured `RemediationPlan` objects with before/after config diffs, dry-run previews, impact/rollback plans, validation banners, operator identity + timestamp tracking, and immutable `RemediationAuditRecord` entries.
-- **Zero Autonomous Mutation:** Pending or rejected remediations are blocked (`HTTP 409`) and logged. Failed validations require explicit `acknowledge_validation_failure=true` before approval. Only a small allowlisted set of demo actions can execute against `IsolatedDemoTarget`.
+- **Zero Autonomous Mutation:** Approval is strictly gated (`HTTP 409`) on a current passing validation run (`validation_status == "pass"`): missing (`not_run`), `incomplete`, and `fail` validations reject approval regardless of request flags, and re-running validation invalidates prior approvals. Pending or rejected remediations are blocked (`HTTP 409`) and logged, duplicate execution is idempotent, and only a small allowlisted set of demo actions can execute against `IsolatedDemoTarget`.
 - **Security & Reliability:** Secret redaction (`redact_secrets`) across collectors/LLM errors/audit logs, optional `API_AUTH_TOKEN` enforcement (mandatory when `APP_ENV=production`), bounded HTTP retries/timeouts, Gemini 429 exponential backoff, and least-privilege read-only Kubernetes RBAC ([ops/k8s/aegis-readonly-rbac.yaml](ops/k8s/aegis-readonly-rbac.yaml)).
 
 ---
@@ -103,10 +103,14 @@ Set `MOCK_MODE=false`, `LLM_PROVIDER=gemini`, `GEMINI_API_KEY`, and the applicab
 
 ### Docker Compose Demo Modes
 
+The `Dockerfile` defines two final targets built from a common `app-base`:
+- `demo` *(default target in `docker-compose.yml`, image `aegis:demo`)*: packages `backend/requirements-dev.txt` (`pytest`, `playwright`, `scikit-learn`, `joblib`), Chromium + `libatomic1` (`playwright install --with-deps chromium`), and `PLAYWRIGHT_BROWSERS_PATH=/opt/playwright` so **Aegis Validate** executes real `pytest` and headless Chromium checks inside the container without relaxing sandbox isolation.
+- `runtime`: keeps the production application image slim without `pytest` or Playwright browser binaries.
+
 Docker Compose defaults to **live mode** (`MOCK_MODE=false`): configured integrations are used, and missing or failing sources are reported as `unconfigured` or `error` rather than replaced with synthetic evidence. Configure the integrations you want to demonstrate in `.env`.
 
 ```bash
-# Live mode (default, unless MOCK_MODE is set in your environment or .env)
+# Live mode using the demo target (includes pytest + Chromium Validate runner)
 docker compose up --build
 
 # Predictable offline mode with synthetic evidence (Bash)
@@ -114,17 +118,27 @@ MOCK_MODE=true docker compose up --build
 
 # Force live mode even if .env sets MOCK_MODE=true (Bash)
 MOCK_MODE=false docker compose up --build
+
+# Build the slim runtime image without test/Playwright tooling
+docker build --target runtime -t aegis:runtime .
 ```
 
 In PowerShell, set `$env:MOCK_MODE = "true"` or `"false"` before `docker compose up --build`. Verify the active mode at `http://localhost:8000/health`: `mock_mode` must be `true` for mock mode and `false` for live mode. In live mode, check the investigation's collector statuses to confirm configured sources returned live data and unavailable ones are clearly identified.
 
-### Testing & Linting
+### Testing, Linting & Docker Validation
 
 ```bash
 python -m playwright install chromium
 python -m pytest -q
-python -m ruff check . ops/observability
+python -m ruff check . ops/
+
+# Verify real pytest + Chromium Validate + PostgreSQL/Redis persistence against running Compose demo:
+docker compose up -d --wait --build
+python ops/verification/docker_validation.py --check-compose-stores --require-sql
+AEGIS_RUN_DOCKER_TESTS=1 python -m pytest -q backend/tests/test_docker_validation.py
 ```
+
+The Docker CI workflow (`.github/workflows/docker.yml`) builds and smoke-tests both the slim `runtime` image (`/health`) and the `demo` target (`ops/verification/docker_validation.py`), without slowing down the host unit suite in `.github/workflows/tests.yml`.
 
 ### Stage 4 integration verification
 

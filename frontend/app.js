@@ -1503,14 +1503,14 @@
   function renderRemediationSection(report) {
     const plan = report.remediation_plan;
     const banner = $("#remediate-validation-banner");
-    const ackWrap = $("#remediate-ack-wrap");
+    const approveBtn = $("#remediate-approve-btn");
     const execBtn = $("#remediate-execute-btn");
     const execOut = $("#remediate-exec-outcome");
 
     if (!plan) {
       banner.className = "validation-banner is-warn";
       banner.textContent = "Loading remediation plan and configuration diff…";
-      ackWrap.hidden = true;
+      approveBtn.disabled = true;
       execBtn.disabled = true;
       return;
     }
@@ -1523,8 +1523,7 @@
       plan.validation_warning ||
       `Validation status: ${vStatus.toUpperCase()} — regression checks passed in isolated sandbox.`;
 
-    ackWrap.hidden = vStatus !== "fail";
-    if (vStatus !== "fail") $("#remediate-ack-fail").checked = false;
+    approveBtn.disabled = vStatus !== "pass" || plan.execution_status === "executed";
 
     $("#remediate-fix-title").textContent =
       `${plan.title} [${plan.allowlisted_action || "read-only"}] · Approval: ${plan.approval_status.toUpperCase()}`;
@@ -1540,6 +1539,7 @@
     );
 
     const canExecute =
+      vStatus === "pass" &&
       plan.approval_status === "approved" &&
       Boolean(plan.allowlisted_action) &&
       plan.execution_status !== "executed" &&
@@ -1833,7 +1833,12 @@
       errBox.hidden = true;
       errBox.textContent = "";
       const approveRadio = form.querySelector('input[name="decision"][value="approve"]');
-      if (approveRadio) approveRadio.checked = true;
+      const rejectRadio = form.querySelector('input[name="decision"][value="reject"]');
+      const canApprove = report.validation_report?.status === "pass";
+      approveRadio.disabled = !canApprove;
+      approveRadio.checked = canApprove;
+      rejectRadio.checked = !canApprove;
+      $("#approval-validation-hint").hidden = canApprove;
       $("#approval-note").value = "";
       dialog.showModal();
     });
@@ -2122,19 +2127,13 @@
       if (!report) return;
       const approver = ($("#remediate-approver")?.value || "sre-operator").trim() || "sre-operator";
       const note = ($("#remediate-note")?.value || "").trim();
-      const ack = Boolean($("#remediate-ack-fail")?.checked);
       try {
         await apiFetch(
           `/reports/${encodeURIComponent(report.id)}/remediation/decision`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              approved,
-              approver,
-              note,
-              acknowledge_validation_failure: ack,
-            }),
+            body: JSON.stringify({ approved, approver, note }),
           }
         );
         const stored = await apiFetch(`/reports/${encodeURIComponent(report.id)}`);

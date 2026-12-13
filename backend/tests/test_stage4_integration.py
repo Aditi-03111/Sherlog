@@ -90,6 +90,11 @@ def test_failed_validation_invalidates_earlier_approval(database, monkeypatch):
     with fresh_app() as client:
         started = ok(client.post("/eval/payment-demo"))
         url = f"/reports/{started['id']}"
+        assert client.post(
+            f"{url}/remediation/decision", json={"approved": True, "approver": "reviewer"},
+        ).status_code == 409
+        passed = ok(client.post(f"{url}/validate", json=VALIDATE))
+        assert passed["status"] == "pass"
         ok(client.post(f"{url}/remediation/decision", json={"approved": True, "approver": "reviewer"}))
         monkeypatch.setattr(
             IsolatedTestRunner, "execute_selected",
@@ -144,6 +149,7 @@ def test_missing_signals_and_gemini_errors_survive_persistence(database, scenari
             assert stored["root_cause"]["recommended_action"] == "investigate"
             plan = ok(client.get(f"/reports/{report['id']}/remediation"))
             assert plan["allowlisted_action"] is None
+            assert ok(client.post(f"/reports/{report['id']}/validate", json=VALIDATE))["status"] == "pass"
             ok(client.post(
                 f"/reports/{report['id']}/remediation/decision",
                 json={"approved": True, "approver": "reviewer"},
@@ -157,6 +163,7 @@ def test_database_failure_blocks_execution_without_using_a_cached_report(databas
     with fresh_app() as client:
         report = ok(client.post("/eval/payment-demo"))
         url = f"/reports/{report['id']}"
+        assert ok(client.post(f"{url}/validate", json=VALIDATE))["status"] == "pass"
         ok(client.post(f"{url}/remediation/decision", json={"approved": True, "approver": "reviewer"}))
         ok(client.get(url))
         with sqlite3.connect(database) as connection:

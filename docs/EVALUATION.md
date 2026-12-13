@@ -62,3 +62,36 @@ Executed via `TestSelectionService.evaluate_against_baseline(build_synthetic_tra
 | **Avg Selected Duration** | **26,883.33 ms** | 28,366.67 ms |
 
 > **Honest Trade-Off Note:** On small service-specific catalogs where multiple backend integration tests are broad (`15.5s–16.0s` each), top-3 pruning trades recall on unmapped services (such as `orders`) for lower runtime unless file/service mappings are enriched or high-risk rules trigger full coverage.
+
+---
+
+## 5. Docker Demo Validation Setup & Dependencies
+
+- **Dockerfile targets:** `Dockerfile` builds a shared `app-base`, a slim `runtime` target without test tooling, and a `demo` target (`image: aegis:demo`, selected by `docker-compose.yml`).
+- **Validation dependencies (`demo` target):** Installs `backend/requirements-dev.txt` (`pytest`, `playwright`, `pytest-asyncio`, `scikit-learn`, `joblib`), Debian package `libatomic1`, Chromium via `python -m playwright install --with-deps chromium`, and shared browser cache `PLAYWRIGHT_BROWSERS_PATH=/opt/playwright` readable by the non-root `appuser`.
+- **Isolated subprocess runtime:** `IsolatedTestRunner` preserves `PLAYWRIGHT_BROWSERS_PATH` and sets `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, and `MKL_NUM_THREADS=1` inside `_build_isolated_env` so numerical libraries stay under POSIX `RLIMIT_AS` in multi-core Linux containers while still forcing `MOCK_MODE=true` and stripping server secrets (`API_AUTH_TOKEN`, `GEMINI_API_KEY`, `DATABASE_URL`, `REDIS_URL`, etc.).
+- **CI coverage (`.github/workflows/docker.yml`):** Builds and tests both `target: runtime` (`/health` smoke check) and `target: demo` (live `ops/verification/docker_validation.py` checking `409` pre-validation approval gates, real in-container `pytest` + Chromium Playwright `workbench_smoke`, persisted PostgreSQL/Redis reports, allowlisted execution, and duplicate-execution idempotency).
+
+---
+
+## 6. Approval Prerequisites, Remediation Safety & Verified Runs
+
+- **Backend-enforced approval gate (`backend/src/incident_agent/remediate/service.py`):** Both `POST /reports/{id}/approval` and `POST /reports/{id}/remediation/decision` enforce `_has_passing_validation(report)` at the service layer (`HTTP 409`):
+  - `not_run` (no validation run): rejected (`409`).
+  - `incomplete`: rejected (`409`).
+  - `fail`: rejected (`409`), even when `acknowledge_validation_failure=true` is passed directly to the API.
+  - `pass`: approval may proceed, binding `approved_validation_id` to the current `validation_id`; re-running validation invalidates prior approvals (`approval_invalidated` audit event).
+- **Execution safety & idempotency:** `execute_remediation` rejects `pending` (`blocked_not_approved`, `409`), `rejected` (`blocked_rejected`, `409`), missing/invalid validation (`409`), and non-allowlisted actions (`blocked_not_allowlisted`, `409`). Repeated `POST /reports/{id}/remediation/execute` calls return the existing execution result without repeating the action (`audit_records` keeps a single `executed` entry). All auth (`X-API-Key`), redaction, and operator audit logging (`approver` / `actor`) remain active.
+- **Latest verified checks (run with `aegis:demo` Compose stack running):**
+  - `AEGIS_RUN_DOCKER_TESTS=1 AEGIS_STAGE4_TEST_DATABASE_URL='postgresql+psycopg2://incident:incident@127.0.0.1:5432/incidents' AEGIS_STAGE4_TEST_REDIS_URL='redis://127.0.0.1:6379/0' .venv/bin/pytest -q`: **170 passed** (including `backend/tests/test_docker_validation.py` against `aegis:demo` and `backend/tests/test_stage4_integration.py` against PostgreSQL 16 + Redis 7, 0 skipped).
+  - `docker build --target runtime -t aegis:runtime-check .`: built cleanly.
+  - `.venv/bin/ruff check . ops/`: **All checks passed**.
+
+---
+
+## 7. Remaining Limitations
+
+- **Single-tenant API key & self-reported operator identity:** `X-API-Key` is a shared secret rather than per-user OIDC/SSO RBAC, so `approver` and `actor` strings are recorded verbatim from operator input / defaults rather than cryptographic SSO claims.
+- **Cross-worker update locking:** Concurrency protection uses per-process locks alongside database state transitions rather than a distributed lock across multiple uvicorn workers.
+- **Isolated remediation target:** `Remediate` executes allowlisted actions only against `IsolatedDemoTarget` rather than mutating a live Kubernetes cluster.
+- **UI Playwright selection heuristic:** Under synthetic demo benchmark history without UI file paths in `changed_files`, the ML selector can rank broad pytest targets above `playwright::workbench-ui`; deterministic fallback or frontend file/service signals prioritize `workbench_smoke` first.

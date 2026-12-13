@@ -76,6 +76,10 @@ def test_production_requires_api_access_and_redacts_audit_input(monkeypatch, tmp
     with fresh_app() as client:
         assert client.get("/reports", headers={"X-API-Key": ""}).status_code == 401
         report = ok(client.post("/eval/payment-demo"))
+        assert ok(client.post(
+            f"/reports/{report['id']}/validate",
+            json={"max_tests": 1, "include_playwright": False},
+        ))["status"] == "pass"
         plan = ok(client.post(
             f"/reports/{report['id']}/remediation/decision",
             json={"approved": True, "approver": "reviewer", "note": AUTH["X-API-Key"]},
@@ -120,6 +124,10 @@ def test_parallel_execute_applies_an_approved_demo_action_once(monkeypatch, tmp_
     with fresh_app() as client:
         report = ok(client.post("/eval/payment-demo"))
         path = f"/reports/{report['id']}/remediation"
+        assert ok(client.post(
+            f"/reports/{report['id']}/validate",
+            json={"max_tests": 1, "include_playwright": False},
+        ))["status"] == "pass"
         ok(client.post(path + "/decision", json={"approved": True, "approver": "reviewer"}))
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(executor.map(

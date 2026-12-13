@@ -151,9 +151,14 @@ def get_demo_target(state_path: Optional[str | Path] = None) -> IsolatedDemoTarg
         return target
 
 
+def _has_passing_validation(report: Report) -> bool:
+    validation = report.validation_report
+    return validation is not None and validation.report_id == report.id and validation.status == "pass"
+
+
 def _validation_banner(report: Report) -> tuple[str, Optional[str]]:
     vr = report.validation_report
-    if vr is None:
+    if vr is None or vr.report_id != report.id:
         return (
             "not_run",
             "Validation has not been executed yet. Run Aegis Validate before approving remediation.",
@@ -165,13 +170,13 @@ def _validation_banner(report: Report) -> tuple[str, Optional[str]]:
         return (
             "fail",
             f"WARNING: Regression validation FAILED ({vr.failed_count} failed, "
-            f"{vr.passed_count} passed).{checkout_note} Review failures before approving remediation.",
+            f"{vr.passed_count} passed).{checkout_note} Remediation requires passing validation.",
         )
     if vr.status == "incomplete":
         return (
             "incomplete",
             f"CAUTION: Regression validation is INCOMPLETE ({vr.incomplete_count} incomplete). "
-            "Verify test coverage manually before approving.",
+            "Complete validation successfully before approving remediation.",
         )
     return ("pass", None)
 
@@ -218,22 +223,25 @@ def build_or_refresh_remediation_plan(report: Report) -> RemediationPlan:
             return plan
         plan.validation_status = val_status  # type: ignore[assignment]
         plan.validation_warning = val_warning
-        if report.validation_report is not None:
-            validation_id = report.validation_report.validation_id
-            if plan.approval_status == "approved" and plan.approved_validation_id != validation_id:
-                report.approved = False
-                plan.approval_status = "pending"
-                plan.approved_by = None
-                plan.approved_at = None
-                plan.approval_note = ""
-                plan.approved_validation_id = None
-                plan.execution_status = "not_executed"
-                plan.execution_outcome = None
-                plan.audit_records.append(RemediationAuditRecord(
-                    event="approval_invalidated", status="pending",
-                    details=f"Validation {validation_id} requires a fresh human decision.",
-                ))
-            fix = report.validation_report.proposed_fix
+        validation = report.validation_report
+        if plan.approval_status == "approved" and (
+            validation is None or validation.validation_id != plan.approved_validation_id
+            or not _has_passing_validation(report)
+        ):
+            report.approved = False
+            plan.approval_status = "pending"
+            plan.approved_by = None
+            plan.approved_at = None
+            plan.approval_note = ""
+            plan.approved_validation_id = None
+            plan.execution_status = "not_executed"
+            plan.execution_outcome = None
+            plan.audit_records.append(RemediationAuditRecord(
+                event="approval_invalidated", status="pending",
+                details="Remediation requires a fresh human decision for the current passing validation.",
+            ))
+        if validation is not None and validation.report_id == report.id:
+            fix = validation.proposed_fix
             plan.before_config = fix.before_config
             plan.after_config = fix.after_config
             plan.config_diff = fix.config_diff
@@ -247,8 +255,8 @@ def build_or_refresh_remediation_plan(report: Report) -> RemediationPlan:
     svc = fix.target_service or report.incident.service or "api"
     ns = fix.namespace or report.incident.namespace or "default"
     allowlisted = ALLOWLISTED_ACTIONS_BY_TYPE.get(fix.action_type)
-    if report.validation_report is not None:
-        report.approved = False
+    # A legacy report-level approval lacks a binding to the current validation.
+    report.approved = False
 
     plan = RemediationPlan(
         report_id=report.id,
@@ -266,7 +274,7 @@ def build_or_refresh_remediation_plan(report: Report) -> RemediationPlan:
         rollback_plan=fix.rollback_plan,
         validation_status=val_status,  # type: ignore[arg-type]
         validation_warning=val_warning,
-        approval_status="approved" if report.approved else "pending",
+        approval_status="pending",
         audit_records=[
             RemediationAuditRecord(
                 actor="system",
@@ -310,8 +318,6 @@ def preview_dry_run(report: Report, actor: str = "sre-operator") -> RemediationP
 def record_remediation_decision(
     report: Report,
     req: RemediationDecisionRequest,
-    *,
-    require_ack_on_failed_validation: bool = True,
 ) -> RemediationPlan:
     """Record explicit human approval or rejection with operator identity and timestamp."""
     plan = build_or_refresh_remediation_plan(report)
@@ -321,24 +327,21 @@ def record_remediation_decision(
     clean_actor = redact_secrets(req.approver, secrets)
     clean_note = redact_secrets(req.note, secrets)
 
-    if (
-        req.approved
-        and plan.validation_status == "fail"
-        and require_ack_on_failed_validation
-        and not req.acknowledge_validation_failure
-    ):
+    if req.approved and not _has_passing_validation(report):
+        message = f"Approval requires successful validation (current status: {plan.validation_status})."
         plan.audit_records.append(
             RemediationAuditRecord(
                 actor=clean_actor,
                 event="execution_blocked",
-                status="validation_failed_unacknowledged",
-                details="Approval blocked: validation failed and failure acknowledgement was not confirmed.",
+                status=f"validation_{plan.validation_status}",
+                details=message,
             )
         )
-        raise RemediationGateError(
-            "Validation FAILED for this report. Acknowledge validation failure explicitly "
-            "(`acknowledge_validation_failure=true`) or reject the remediation."
+        emit_audit_event(
+            "remediation.approval_blocked", actor=clean_actor, target=report.id,
+            details={"validation_status": plan.validation_status},
         )
+        raise RemediationGateError(message)
 
     now = datetime.now(timezone.utc)
     report.approved = req.approved
@@ -414,9 +417,13 @@ def execute_remediation(
         emit_audit_event("remediation.execution_blocked", actor=clean_actor, target=report.id, details={"reason": "rejected"})
         raise RemediationGateError(msg)
 
-    if plan.approval_status != "approved" or not report.approved:
+    validation = report.validation_report
+    if (
+        plan.approval_status != "approved" or not report.approved or validation is None
+        or not _has_passing_validation(report) or plan.approved_validation_id != validation.validation_id
+    ):
         plan.execution_status = "blocked_not_approved"
-        msg = "Execution blocked: explicit human approval is required before execution."
+        msg = "Execution blocked: explicit human approval of the current passing validation is required."
         plan.execution_outcome = msg
         plan.audit_records.append(
             RemediationAuditRecord(
@@ -429,7 +436,10 @@ def execute_remediation(
         emit_audit_event("remediation.execution_blocked", actor=clean_actor, target=report.id, details={"reason": "not_approved"})
         raise RemediationGateError(msg)
 
-    if not plan.allowlisted_action or plan.allowlisted_action not in ALLOWLISTED_DEMO_ACTIONS:
+    if (
+        not plan.allowlisted_action or plan.allowlisted_action not in ALLOWLISTED_DEMO_ACTIONS
+        or plan.allowlisted_action != ALLOWLISTED_ACTIONS_BY_TYPE.get(validation.proposed_fix.action_type)
+    ):
         plan.execution_status = "blocked_not_allowlisted"
         msg = (
             f"Execution blocked: action '{plan.action_type.value}' is read-only / "

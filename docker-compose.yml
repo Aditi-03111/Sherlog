@@ -1,7 +1,9 @@
 services:
   app:
-    build: .
-    image: aegis:latest
+    build:
+      context: .
+      target: demo
+    image: aegis:demo
     ports:
       - "8000:8000"
     env_file:
