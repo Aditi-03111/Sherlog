@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import inspect
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timezone
 
 from ..collectors import build_collectors
@@ -98,10 +99,22 @@ def collect_node(state: AgentState, settings: Settings) -> AgentState:
     lookback_minutes = int(state.get("lookback_minutes", 15))
 
     newly_added: list[Evidence] = []
-    for collector in build_collectors(settings):
-        items, outcome = collector.collect_with_status(
-            incident, lookback_minutes=lookback_minutes
-        )
+    collectors = build_collectors(settings)
+    if not settings.mock_mode and getattr(settings, "enable_parallel_collectors", True) and len(collectors) > 1:
+        max_workers = max(1, min(len(collectors), int(getattr(settings, "collector_max_workers", 7))))
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="aegis-col") as executor:
+            futures = [
+                (collector, executor.submit(collector.collect_with_status, incident, lookback_minutes=lookback_minutes))
+                for collector in collectors
+            ]
+            collected = [(collector, future.result()) for collector, future in futures]
+    else:
+        collected = [
+            (collector, collector.collect_with_status(incident, lookback_minutes=lookback_minutes))
+            for collector in collectors
+        ]
+
+    for collector, (items, outcome) in collected:
         if recollecting and not settings.mock_mode:
             # Avoid duplicating identical live findings across widened passes.
             deduped = [

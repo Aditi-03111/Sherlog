@@ -36,3 +36,4 @@ Thumbs.db
 *.sqlite3
 data/
 logs/
+ops/loadtest/results/

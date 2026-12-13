@@ -97,6 +97,7 @@ class Incident(BaseModel):
     created_at: datetime = Field(default_factory=_utcnow)
     incident_timestamp: Optional[AwareDatetime] = None
     labels: dict[str, str] = Field(default_factory=dict)
+    idempotency_key: Optional[str] = Field(None, max_length=128)
 
     @property
     def reference_time(self) -> datetime:
@@ -685,6 +686,8 @@ class Report(BaseModel):
     payment_demo_recovery: Optional[PaymentDemoRecovery] = None
     duration_ms: Optional[int] = None
     approved: bool = False           # human-in-the-loop gate
+    version: int = 1
+    idempotency_key: Optional[str] = None
 
     def confidence_pct(self) -> int:
         return round(self.root_cause.confidence * 100)
@@ -703,11 +706,17 @@ class InvestigateRequest(BaseModel):
         description="Incident onset with a timezone",
     )
     labels: dict[str, str] = Field(default_factory=dict)
+    idempotency_key: Optional[str] = Field(None, max_length=128)
 
-    @field_validator("title", "description", "service", "namespace", mode="before")
+    @field_validator("title", "description", "service", "namespace", "idempotency_key", mode="before")
     @classmethod
     def strip_input(cls, value: Any) -> Any:
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("service", "namespace", "idempotency_key", mode="after")
+    @classmethod
+    def _empty_to_none(cls, value: Optional[str]) -> Optional[str]:
+        return value or None
 
 
 class ApprovalRequest(BaseModel):
@@ -722,6 +731,7 @@ class ReportSummary(BaseModel):
 
     id: str
     incident_title: str
+    service: Optional[str] = None
     severity: Severity
     generated_at: datetime
     confidence: float
@@ -733,6 +743,7 @@ class ReportSummary(BaseModel):
         return cls(
             id=report.id,
             incident_title=report.incident.title,
+            service=report.incident.service,
             severity=report.incident.severity,
             generated_at=report.generated_at,
             confidence=report.root_cause.confidence,
@@ -784,3 +795,55 @@ class EvalRunResponse(BaseModel):
     action_matched: bool
     human_gate_preserved: bool
     report: Report
+
+
+# ---- Background Job Processing ----
+
+class JobStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class JobType(str, Enum):
+    INVESTIGATION = "investigation"
+    VALIDATION = "validation"
+
+
+class InvestigationJob(BaseModel):
+    """Persistent state of an asynchronous investigation or validation job."""
+
+    job_id: str = Field(default_factory=lambda: _new_id("job"))
+    job_type: JobType = JobType.INVESTIGATION
+    status: JobStatus = JobStatus.QUEUED
+    idempotency_key: Optional[str] = None
+    request_payload: Optional[dict[str, Any]] = None
+    target_report_id: Optional[str] = None
+    report_id: Optional[str] = None
+    worker_id: Optional[str] = None
+    attempt: int = 0
+    error: Optional[str] = None
+    created_at: datetime = Field(default_factory=_utcnow)
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class JobAcceptedResponse(BaseModel):
+    """Quick acknowledgment returned when queuing an asynchronous job."""
+
+    job_id: str
+    job_type: JobType
+    status: JobStatus
+    report_id: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    deduplicated: bool = False
+    status_url: str
+
+
+class JobListResponse(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[InvestigationJob] = Field(default_factory=list)

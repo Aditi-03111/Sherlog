@@ -130,9 +130,53 @@ Previously, fitting `LogisticRegression` with `duration_log_ms` (`coef = +0.7469
 
 ---
 
-## 8. Remaining Architectural & Access Boundaries
+## 8. Horizontal Scalability & Locust Load-Testing Evaluation
+
+### A. Test Environment & Methodology
+- **Stack (`docker-compose.scale.yml`):** `nginx:1.27-alpine` (`:18000` -> round-robin upstream across `app-1`, `app-2`) + `2x` standalone workers (`worker-1`, `worker-2`) + `postgres:16-alpine` (`QueuePool pool_size=10, max_overflow=20`) + `redis:7-alpine`.
+- **Traffic Mix (`ops/loadtest/locustfile.py`):** Weighted mix of synchronous incident creation (`POST /investigate`), asynchronous background submission + polling (`POST /investigate/async` -> `GET /jobs/{id}`), paginated indexed history (`GET /reports?limit=20&offset=0`), detail retrieval (`GET /reports/{id}`), and `Idempotency-Key` deduplication bursts.
+- **Explicit Mock vs. Live AI Separation:** The 10, 25, and 50 concurrent-user Locust tiers ran with `MOCK_MODE=true` to benchmark FastAPI, Nginx, Redis queue, background workers, and PostgreSQL persistence without conflating network/API quotas with backend capacity. Live Gemini concurrency was measured separately via a bounded `concurrency=3` live probe against PostgreSQL 16 + Redis 7.
+
+### B. Multi-Replica Mock-Mode Benchmark Results (`10`, `25`, `50` Concurrent Users)
+
+| Metric | 10 Users (20s) | 25 Users (20s) | 50 Users (20s) |
+| --- | --- | --- | --- |
+| **Total HTTP Requests** | 645 | 1,644 | 1,441 |
+| **Throughput (RPS)** | 47.91 req/s | **97.41 req/s** | 81.80 req/s |
+| **Avg / P95 HTTP Latency** | **84.41 ms / 160.0 ms** | 124.86 ms / 300.0 ms | 421.09 ms / 1,400.0 ms |
+| **HTTP Error Rate** | **0.0%** (`0` failures) | **0.0%** (`0` failures) | **0.0%** (`0` failures) |
+| **Incident Completion Rate** | 98.54% *(cutoff window; 0 failed)* | 98.66% *(cutoff window; 0 failed)* | 99.21% *(cutoff window; 0 failed)* |
+| **New Persisted DB Reports** | +210 (`3 -> 213`) | +525 (`213 -> 738`) | +506 (`738 -> 1,244`) |
+| **Async Worker Latency (Avg / P95)** | 311.60 ms / 389.95 ms *(78 jobs)* | 388.16 ms / 651.64 ms *(198 jobs)* | 765.40 ms / 2,217.85 ms *(209 jobs)* |
+| **Post-Tier `GET /reports` Query** | 17.60 ms *(at 213 rows)* | 20.20 ms *(at 738 rows)* | **15.89 ms** *(at 1,244 rows)* |
+| **Idempotent Replays Observed** | 29 | 124 | 83 |
+
+Key observed behaviors:
+1. Across **3,730 total requests** and **1,241 persisted reports**, **0 HTTP errors** and **0 failed worker jobs** occurred.
+2. Because `GET /reports` queries indexed metadata columns (`service`, `severity`, `approved`, `generated_at`) instead of deserializing full JSON report payloads, list latency remained `15.89–20.20 ms` even after table size grew to **1,244 full reports**.
+3. `POST /investigate/async` accepted bursts quickly (`avg 59.6 ms` at 10u, `134.82 ms` at 25u) while `worker-1` and `worker-2` drained the Redis queue independently.
+4. At 50 concurrent users running all 7 containers on one host, single-process Uvicorn event-loop + CPU contention pushed P95 latency to `1,400 ms` and lowered RPS from `97.41` (25u) to `81.80` (50u) — confirming where multi-worker Uvicorn / additional horizontal pods are warranted.
+
+### C. Bounded Live Gemini Concurrency Probe (Real API Contrast)
+
+Measured separately via `probe_live_gemini_concurrency(..., concurrency=3)` with `MOCK_MODE=false`, `LLM_PROVIDER=gemini` (`gemini-3.5-flash-lite`), backed by Compose PostgreSQL 16 and Redis 7:
+- **Succeeded:** `3 / 3` (`0` failures)
+- **Total Wall Time / Avg Latency:** `26,376 ms` wall / **`26,135.67 ms`** avg (`26,371 ms`, `26,005 ms`, `26,031 ms`)
+- **Tokens Consumed:** `3,938` total (`1,291`, `1,354`, `1,293`)
+
+> Mock-mode throughput (`47.9–97.4 RPS`) reflects backend orchestration, Redis, and PostgreSQL overhead only; real Gemini reasoning latency (`~26.1 s` per call) and external rate limits govern live synchronous capacity, making `/investigate/async` + Redis workers essential for live traffic.
+
+### D. E2E Multi-Replica Validation & API Restart Survival
+- **Nginx Multi-Replica E2E Validation (`ops/verification/docker_validation.py --base-url http://127.0.0.1:18000 --require-sql`):** Health probes rotated across `aegis-api-1` and `aegis-api-2`; Payment Demo -> `pytest` (`6 passed`) + Chromium Playwright (`1 passed`) -> Approval -> Execution completed with `storage_backend=sql` and `execution_status=executed`.
+- **API Restart Survival:** Queuing `POST /investigate/async` (`Idempotency-Key`), immediately restarting `sherlog-app-1-1`, and polling `GET /jobs/{id}` via Nginx confirmed `aegis-worker-2` completed the job (`completed`, `rpt_08353f8906c9`) while PostgreSQL persisted both report and job rows.
+
+---
+
+## 9. Remaining Limitations & Scaling Roadmap
 
 - **Single-tenant API key & self-reported operator identity:** `X-API-Key` is a shared secret rather than per-user OIDC/SSO RBAC, so `approver` and `actor` strings are recorded verbatim from operator input / defaults rather than cryptographic SSO claims.
-- **Cross-worker update locking:** Concurrency protection uses per-process locks alongside database state transitions rather than a distributed lock across multiple uvicorn workers.
-- **Isolated remediation target:** `Remediate` executes allowlisted actions only against `IsolatedDemoTarget` rather than mutating a live Kubernetes cluster.
+- **Single-process API containers:** `app-1` and `app-2` run single-process `uvicorn` containers by default; increasing replicas or `--workers` processes removes CPU contention observed around 50 concurrent users.
+- **Dead-letter / lease reaper for killed workers:** While distributed `SET NX EX` job locks expire after `JOB_LOCK_TTL_SECONDS`, a worker killed mid-job relies on TTL expiry and manual/API retry on the `Idempotency-Key` rather than an automatic visibility-timeout reaper cron.
+- **Isolated remediation target:** `Remediate` executes allowlisted actions only against `IsolatedDemoTarget` (now shared across replicas via Redis) rather than mutating a live Kubernetes cluster.
 - **External Kubernetes / Jenkins targets:** Client/SDK paths are verified against `FaultTelemetryServer` HTTP/K8s mocks; connecting to external Kubernetes (`KUBECONFIG`) or Jenkins (`JENKINS_URL`) clusters requires operator credentials.
+- **Future Scaling Roadmap:** Add an automatic visibility-timeout reaper for abandoned `running` jobs, run Nginx/Ingress behind TLS with OIDC RBAC, tune Gunicorn/Uvicorn worker counts per CPU core, and use dedicated Postgres read replicas + PgBouncer when scaling beyond dozens of worker pods.

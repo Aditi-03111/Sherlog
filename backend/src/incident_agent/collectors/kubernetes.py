@@ -103,11 +103,36 @@ class KubernetesCollector(Collector):
     def _collect_live(self, incident: Incident) -> list[Evidence]:
         from kubernetes import client, config  # lazy
 
-        if self.settings.kubeconfig:
-            config.load_kube_config(config_file=self.settings.kubeconfig)
-        else:
-            config.load_incluster_config()
-        v1 = client.CoreV1Api()
+        api_client = None
+        if hasattr(client, "Configuration") and hasattr(client, "ApiClient"):
+            try:
+                cfg = client.Configuration()
+                if self.settings.kubeconfig:
+                    config.load_kube_config(
+                        config_file=self.settings.kubeconfig,
+                        client_configuration=cfg,
+                    )
+                else:
+                    config.load_incluster_config(client_configuration=cfg)
+                api_client = client.ApiClient(configuration=cfg)
+            except TypeError:
+                api_client = None
+
+        if api_client is None:
+            if self.settings.kubeconfig:
+                config.load_kube_config(config_file=self.settings.kubeconfig)
+            else:
+                config.load_incluster_config()
+
+        def _make_api(api_cls):
+            if api_client is not None:
+                try:
+                    return api_cls(api_client=api_client)
+                except TypeError:
+                    pass
+            return api_cls()
+
+        v1 = _make_api(client.CoreV1Api)
         namespace = incident.namespace or self.settings.k8s_namespace
         request_timeout = self.settings.collector_timeout_seconds
         pods_resp = v1.list_namespaced_pod(namespace=namespace, _request_timeout=request_timeout)
@@ -317,7 +342,7 @@ class KubernetesCollector(Collector):
 
         # Collect Kubernetes Deployment / ReplicaSet rollout history (AppsV1Api)
         try:
-            apps_v1 = client.AppsV1Api()
+            apps_v1 = _make_api(client.AppsV1Api)
             deployments_resp = apps_v1.list_namespaced_deployment(namespace=namespace, _request_timeout=request_timeout)
             rs_resp = apps_v1.list_namespaced_replica_set(namespace=namespace, _request_timeout=request_timeout)
             deployments = list(getattr(deployments_resp, "items", []) or [])

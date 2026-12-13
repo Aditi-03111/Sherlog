@@ -170,9 +170,12 @@ See [docs/EVALUATION.md](docs/EVALUATION.md) for the complete 10-scenario evalua
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/health` | Service status, auth flag, active mode, LLM/storage readiness, 7 collectors |
-| `POST` | `/investigate` | Run investigation across 7 collectors + temporal correlation + LLM reasoning |
-| `GET` | `/reports` | List stored reports (`limit`, `offset` pagination) |
+| `GET` | `/health` | Service status, `instance_id`, auth flag, LLM/storage readiness, `db_pool`, Redis queue flag |
+| `POST` | `/investigate` | Run concurrent investigation across 7 parallel collectors + LLM (supports `Idempotency-Key`) |
+| `POST` | `/investigate/async` | Queue background investigation (`202 Accepted` with `job_id`, supports `Idempotency-Key`) |
+| `GET` | `/jobs` | List queued/running/completed/failed background jobs (filterable by `status`) |
+| `GET` | `/jobs/{job_id}` | Fetch live status, `worker_id`, `attempt`, and resulting `report_id` |
+| `GET` | `/reports` | List indexed report summaries (`limit`, `offset`, `service`, `severity`, `approved`) |
 | `GET` | `/reports/{id}` | Retrieve full JSON `Report` |
 | `GET` | `/reports/{id}/markdown` | Export incident report as Markdown |
 | `POST` | `/reports/{id}/approval` | Backward-compatible human approval/rejection gate |
@@ -180,6 +183,7 @@ See [docs/EVALUATION.md](docs/EVALUATION.md) for the complete 10-scenario evalua
 | `GET` | `/validate/git-diff` | Inspect local Git diff & commit magnitude feeding validation |
 | `POST` | `/validate/retrain` | Retrain Scikit-learn selector from feedback/JUnit logs & save Joblib artifact |
 | `POST` | `/reports/{id}/validate` | Generate proposed fix, select tests, execute in sandbox, persist `ValidationReport` |
+| `POST` | `/reports/{id}/validate/async` | Queue background regression validation (`202 Accepted` with `job_id`) |
 | `GET` | `/reports/{id}/validation` | Retrieve validation report |
 | `GET` | `/reports/{id}/remediation` | Build/refresh `RemediationPlan` with config diff & validation banner |
 | `POST` | `/reports/{id}/remediation/dry-run` | Preview dry-run remediation steps without mutating state |
@@ -189,3 +193,62 @@ See [docs/EVALUATION.md](docs/EVALUATION.md) for the complete 10-scenario evalua
 | `POST` | `/eval/payment-demo` | Start the isolated Round 2 payment challenge |
 | `POST` | `/eval/run` | Run the collector clients against loopback demo fixtures |
 | `POST` | `/eval/benchmark` | Run 10-scenario AEGIS vs Naive baseline comparison |
+
+---
+
+## Horizontal Scalability & Background Processing
+
+AEGIS supports concurrent API execution, background worker offloading, and stateless horizontal scaling without replacing the FastAPI/PostgreSQL/Redis architecture:
+
+```text
+  Clients / SRE Workbench / Locust Load
+                   │
+                   ▼
+         ┌───────────────────┐
+         │   Nginx (:8000)   │  (round-robin HTTP proxy + keepalive)
+         └───────┬───────────┘
+         ┌───────┴───────────┐
+         ▼                   ▼
+  ┌──────────────┐    ┌──────────────┐
+  │ app-1 (:8000)│    │ app-2 (:8000)│  Stateless FastAPI Replicas
+  └──────┬───────┘    └──────┬───────┘  (parallel 7-collector ThreadPoolExecutor,
+         └─────────┬─────────┘           Idempotency-Key + Redis distributed lock)
+                   │
+         ┌─────────┴─────────────────┐
+         ▼                           ▼
+  ┌──────────────────┐      ┌────────────────────────────────┐
+  │ Redis 7          │      │ PostgreSQL 16 (SQLAlchemy)     │
+  │ - Job queue      │      │ - QueuePool (pool_size=10,     │
+  │ - Worker locks   │      │   max_overflow=20, pre_ping)   │
+  │ - Distributed    │      │ - Indexed ReportSummary cols   │
+  │   report locks   │      │ - Optimistic version guard     │
+  │ - Shared demo    │      │ - Unique idempotency_key       │
+  │   target state   │      │ - Advisory xact lock on DDL    │
+  └────────▲─────────┘      └────────────────▲───────────────┘
+           │                                 │
+    ┌──────┴─────────────────────────────────┴──────┐
+    ▼                                               ▼
+  worker-1                                        worker-2
+  (python -m incident_agent.worker)    Independent Background Workers
+```
+
+### Key Scalability Mechanisms
+- **Concurrent Requests & Idempotency:** Each `POST /investigate` generates isolated `inc_*` / `rpt_*` IDs and `ev.incident_id` stamps; collectors execute concurrently via `ThreadPoolExecutor` (`ENABLE_PARALLEL_COLLECTORS=true`) with per-call Kubernetes `Configuration`/`ApiClient` instances. Optional `Idempotency-Key` headers / `idempotency_key` fields deduplicate retries safely via distributed Redis locks + a unique SQL index (`X-Idempotency-Replay: true`).
+- **Redis Background Workers:** `POST /investigate/async` and `POST /reports/{id}/validate/async` return `202 Accepted` (`job_id`) immediately. Standalone workers (`python -m incident_agent.worker` / `aegis --worker`) dequeue jobs via Redis (`BRPOP` with SQL queue recovery), claim an exclusive `SET NX EX` lock per `job_id`, transition `queued -> running -> completed | failed`, and persist both `incident_jobs` and `incident_reports` in PostgreSQL so job state survives API restarts.
+- **PostgreSQL Optimization & Concurrency Control:** `incident_reports` adds indexed `service`, `severity`, `approved`, composite `(service, generated_at)`, unique `idempotency_key`, and optimistic `version` columns plus lightweight summary columns for `GET /reports` and `find_similar_incidents` (avoiding full JSON blob deserialization on list/memory scans). Multi-replica mutations use Redis distributed locks + optimistic `WHERE version = ...` updates (`409` on conflict) and PostgreSQL `pg_advisory_xact_lock` during schema bootstrap.
+
+### Run Scaled Stack & Locust Benchmarks
+
+```bash
+# Start Nginx + 2 API replicas + 2 workers + PostgreSQL + Redis
+docker compose -f docker-compose.scale.yml up -d --build --wait
+
+# Optional standalone worker CLI
+aegis --worker
+
+# Run reproducible 10, 25, and 50 concurrent-user Locust tiers
+pip install -r ops/loadtest/requirements.txt
+python ops/loadtest/run_benchmark.py --host http://127.0.0.1:8000 --users 10,25,50 --duration 20
+```
+
+See [docs/EVALUATION.md](docs/EVALUATION.md) for measured 10/25/50-user Locust throughput, worker latency, live Gemini concurrency contrast, known bottlenecks, and scaling roadmap.

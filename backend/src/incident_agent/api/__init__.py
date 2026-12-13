@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from functools import wraps
-from threading import Lock
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import PlainTextResponse
 
 from ..agent import run_investigation
@@ -13,6 +13,7 @@ from ..collectors import build_collectors
 from ..config import get_settings
 from ..eval.fault_injection import SCENARIOS, evaluate_payment_challenge, evaluate_scenario
 from ..eval.payment_demo import DEGRADED_POOL_SIZE, HEALTHY_POOL_SIZE, measure_checkout
+from ..jobs import get_job_store
 from ..models import (
     ApprovalRequest,
     EvalRunRequest,
@@ -21,13 +22,17 @@ from ..models import (
     GitChangeSummary,
     Incident,
     InvestigateRequest,
+    InvestigationJob,
+    JobAcceptedResponse,
+    JobListResponse,
+    JobStatus,
     PaymentDemoRecovery,
     RemediationDecisionRequest,
     RemediationExecuteRequest,
     RemediationPlan,
     Report,
     ReportListResponse,
-    ReportSummary,
+    Severity,
     TestSelectionRequest,
     TestSelectionResult,
     ValidateReportRequest,
@@ -49,7 +54,7 @@ from ..security import (
     redact_value,
     require_api_auth,
 )
-from ..store import ReportStoreUnavailable, get_store
+from ..store import ReportConcurrencyError, ReportStoreUnavailable, get_store
 from ..validate import (
     TestSelectionService,
     analyze_git_changes,
@@ -60,17 +65,25 @@ from ..validate import (
 )
 
 router = APIRouter()
-_REPORT_UPDATE_LOCKS = tuple(Lock() for _ in range(64))
 
 
 def _serialize_report_update(endpoint):
-    """Protect read/modify/save operations in the Workbench's single worker."""
+    """Serialize read/modify/save across threads and horizontal API replicas."""
     @wraps(endpoint)
     def locked(report_id: str, *args, **kwargs):
-        with _REPORT_UPDATE_LOCKS[hash(report_id) % len(_REPORT_UPDATE_LOCKS)]:
+        with get_store().acquire_lock(f"report:{report_id}"):
             return endpoint(report_id, *args, **kwargs)
 
     return locked
+
+
+def _build_incident_from_request(req: InvestigateRequest, settings) -> Incident:
+    payload = redact_value(req.model_dump(), collect_runtime_secrets(settings))
+    payload.pop("idempotency_key", None)
+    incident = Incident.model_validate(payload)
+    if req.incident_timestamp is not None:
+        incident.created_at = req.incident_timestamp
+    return incident
 
 
 @router.get("/health", tags=["system"])
@@ -78,6 +91,7 @@ def health(response: Response) -> dict:
     settings = get_settings()
     collectors = build_collectors(settings)
     store = get_store()
+    job_store = get_job_store()
     try:
         store.check_database()
         status = "ok"
@@ -88,6 +102,7 @@ def health(response: Response) -> dict:
         "status": status,
         "app": settings.app_name,
         "app_env": settings.app_env,
+        "instance_id": settings.resolved_instance_id(),
         "auth_enabled": bool(settings.api_auth_token),
         "mock_mode": settings.mock_mode,
         "llm_provider": settings.llm_provider if settings.provider_issue() else settings.effective_provider(),
@@ -95,6 +110,8 @@ def health(response: Response) -> dict:
         "provider_issue": settings.provider_issue(),
         "storage_backend": store.backend_name(),
         "storage_error": store.health_error(),
+        "db_pool": store.pool_metrics(),
+        "job_queue_redis": job_store._redis is not None,
         "collectors_available": {c.name: c.available() for c in collectors},
     }
 
@@ -105,14 +122,38 @@ def health(response: Response) -> dict:
     tags=["incidents"],
     dependencies=[Depends(require_api_auth)],
 )
-def investigate(req: InvestigateRequest) -> Report:
+def investigate(
+    req: InvestigateRequest,
+    response: Response,
+    idempotency_key_header: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> Report:
     """Run a full incident investigation and return a root-cause report."""
     settings = get_settings()
-    incident = Incident.model_validate(redact_value(req.model_dump(), collect_runtime_secrets(settings)))
-    if req.incident_timestamp is not None:
-        incident.created_at = req.incident_timestamp
-    report = run_investigation(incident, settings=settings)
-    get_store().save(report)
+    store = get_store()
+    effective_key = (idempotency_key_header or req.idempotency_key or "").strip() or None
+
+    if effective_key:
+        with store.acquire_lock(f"idem:{effective_key}"):
+            existing = store.get_by_idempotency_key(effective_key)
+            if existing is not None:
+                response.headers["X-Idempotency-Replay"] = "true"
+                return existing
+            incident = _build_incident_from_request(req, settings)
+            report = run_investigation(incident, settings=settings)
+            report.idempotency_key = effective_key
+            try:
+                store.save(report)
+            except ReportConcurrencyError:
+                existing = store.get_by_idempotency_key(effective_key)
+                if existing is not None:
+                    response.headers["X-Idempotency-Replay"] = "true"
+                    return existing
+                raise
+    else:
+        incident = _build_incident_from_request(req, settings)
+        report = run_investigation(incident, settings=settings)
+        store.save(report)
+
     emit_audit_event(
         "investigation.completed",
         target=report.id,
@@ -122,10 +163,101 @@ def investigate(req: InvestigateRequest) -> Report:
             "provider": report.provider,
             "provider_status": report.provider_status,
             "confidence": report.root_cause.confidence,
+            "idempotency_key": effective_key,
         },
         settings=settings,
     )
     return report
+
+
+@router.post(
+    "/investigate/async",
+    status_code=202,
+    response_model=JobAcceptedResponse,
+    tags=["jobs"],
+    dependencies=[Depends(require_api_auth)],
+)
+def investigate_async(
+    req: InvestigateRequest,
+    response: Response,
+    idempotency_key_header: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> JobAcceptedResponse:
+    """Queue an incident investigation for asynchronous execution by background workers."""
+    store = get_store()
+    job_store = get_job_store()
+    effective_key = (idempotency_key_header or req.idempotency_key or "").strip() or None
+
+    if effective_key:
+        with store.acquire_lock(f"idem-job:{effective_key}"):
+            existing_report = store.get_by_idempotency_key(effective_key)
+            if existing_report is not None:
+                completed_job = job_store.get_by_idempotency_key(effective_key)
+                if completed_job is None:
+                    completed_job = InvestigationJob(
+                        status=JobStatus.COMPLETED,
+                        idempotency_key=effective_key,
+                        report_id=existing_report.id,
+                        target_report_id=existing_report.id,
+                        completed_at=existing_report.generated_at,
+                    )
+                    job_store.save_job(completed_job)
+                response.headers["X-Idempotency-Replay"] = "true"
+                return JobAcceptedResponse(
+                    job_id=completed_job.job_id,
+                    job_type=completed_job.job_type,
+                    status=completed_job.status,
+                    report_id=completed_job.report_id,
+                    idempotency_key=effective_key,
+                    deduplicated=True,
+                    status_url=f"/jobs/{completed_job.job_id}",
+                )
+            job, deduplicated = job_store.enqueue_investigation(req, idempotency_key=effective_key)
+    else:
+        job, deduplicated = job_store.enqueue_investigation(req, idempotency_key=None)
+
+    if deduplicated:
+        response.headers["X-Idempotency-Replay"] = "true"
+    return JobAcceptedResponse(
+        job_id=job.job_id,
+        job_type=job.job_type,
+        status=job.status,
+        report_id=job.report_id,
+        idempotency_key=job.idempotency_key,
+        deduplicated=deduplicated,
+        status_url=f"/jobs/{job.job_id}",
+    )
+
+
+@router.get(
+    "/jobs",
+    response_model=JobListResponse,
+    tags=["jobs"],
+    dependencies=[Depends(require_api_auth)],
+)
+def list_jobs(
+    limit: int = Query(20, ge=1, le=100, description="Max jobs to return"),
+    offset: int = Query(0, ge=0, description="Number of jobs to skip"),
+    status: Annotated[
+        Optional[JobStatus], Query(description="Filter jobs by status")
+    ] = None,
+) -> JobListResponse:
+    """List background investigation/validation jobs newest first."""
+    items, total = get_job_store().list_jobs(limit=limit, offset=offset, status=status)
+    return JobListResponse(total=total, limit=limit, offset=offset, items=items)
+
+
+@router.get(
+    "/jobs/{job_id}",
+    response_model=InvestigationJob,
+    tags=["jobs"],
+    dependencies=[Depends(require_api_auth)],
+)
+def get_job(job_id: str) -> InvestigationJob:
+    """Fetch the live status and resulting ``report_id`` of a background job."""
+    job = get_job_store().get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
 
 
 @router.get(
@@ -137,14 +269,29 @@ def investigate(req: InvestigateRequest) -> Report:
 def list_reports(
     limit: int = Query(20, ge=1, le=100, description="Max reports to return"),
     offset: int = Query(0, ge=0, description="Number of reports to skip"),
+    service: Annotated[
+        Optional[str], Query(description="Filter reports by service name")
+    ] = None,
+    severity: Annotated[
+        Optional[Severity], Query(description="Filter reports by severity")
+    ] = None,
+    approved: Annotated[
+        Optional[bool], Query(description="Filter reports by approval status")
+    ] = None,
 ) -> ReportListResponse:
     """List previously generated reports, newest first, paginated."""
-    reports, total = get_store().list_reports(limit=limit, offset=offset)
+    summaries, total = get_store().list_report_summaries(
+        limit=limit,
+        offset=offset,
+        service=service,
+        severity=severity.value if severity else None,
+        approved=approved,
+    )
     return ReportListResponse(
         total=total,
         limit=limit,
         offset=offset,
-        items=[ReportSummary.from_report(r) for r in reports],
+        items=summaries,
     )
 
 
@@ -191,6 +338,7 @@ def approve_report(report_id: str, req: ApprovalRequest) -> Report:
     report = store.get(report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
+    expected_version = report.version
     decision_req = RemediationDecisionRequest(
         approved=req.approved,
         approver=req.approver,
@@ -200,9 +348,9 @@ def approve_report(report_id: str, req: ApprovalRequest) -> Report:
     try:
         record_remediation_decision(report, decision_req)
     except RemediationGateError as exc:
-        store.save(report)
+        store.save(report, expected_version=expected_version)
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    store.save(report)
+    store.save(report, expected_version=expected_version)
     return report
 
 
@@ -389,6 +537,7 @@ def validate_report_fix(
     report = store.get(report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
+    expected_version = report.version
 
     validation = run_fix_validation(report, req=req, settings=settings)
     report.validation_report = validation
@@ -398,7 +547,7 @@ def validate_report_fix(
         f"→ validate ({validation.status}): {validation.passed_count} passed, "
         f"{validation.failed_count} failed, {validation.incomplete_count} incomplete"
     )
-    store.save(report)
+    store.save(report, expected_version=expected_version)
     emit_audit_event(
         "validate.executed",
         target=report_id,
@@ -411,6 +560,37 @@ def validate_report_fix(
         settings=settings,
     )
     return validation
+
+
+@router.post(
+    "/reports/{report_id}/validate/async",
+    status_code=202,
+    response_model=JobAcceptedResponse,
+    tags=["jobs", "validate"],
+    dependencies=[Depends(require_api_auth)],
+)
+def validate_report_async(
+    report_id: str,
+    req: ValidateReportRequest | None = None,
+    idempotency_key_header: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> JobAcceptedResponse:
+    """Queue asynchronous Aegis Validate execution for a persisted report."""
+    if get_store().get(report_id) is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    job, deduplicated = get_job_store().enqueue_validation(
+        report_id,
+        req=req,
+        idempotency_key=idempotency_key_header,
+    )
+    return JobAcceptedResponse(
+        job_id=job.job_id,
+        job_type=job.job_type,
+        status=job.status,
+        report_id=job.report_id,
+        idempotency_key=job.idempotency_key,
+        deduplicated=deduplicated,
+        status_url=f"/jobs/{job.job_id}",
+    )
 
 
 @router.get(
@@ -442,8 +622,9 @@ def get_remediation_plan(report_id: str) -> RemediationPlan:
     report = store.get(report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
+    expected_version = report.version
     plan = build_or_refresh_remediation_plan(report)
-    store.save(report)
+    store.save(report, expected_version=expected_version)
     return plan
 
 
@@ -463,8 +644,9 @@ def dry_run_remediation(
     report = store.get(report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
+    expected_version = report.version
     plan = preview_dry_run(report, actor=actor)
-    store.save(report)
+    store.save(report, expected_version=expected_version)
     return plan
 
 
@@ -484,12 +666,13 @@ def decide_remediation(
     report = store.get(report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
+    expected_version = report.version
     try:
         plan = record_remediation_decision(report, req)
     except RemediationGateError as exc:
-        store.save(report)
+        store.save(report, expected_version=expected_version)
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    store.save(report)
+    store.save(report, expected_version=expected_version)
     return plan
 
 
@@ -509,6 +692,7 @@ def execute_report_remediation(
     report = store.get(report_id)
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found")
+    expected_version = report.version
     settings = get_settings()
     try:
         plan = execute_remediation(
@@ -517,7 +701,7 @@ def execute_report_remediation(
             demo_target=get_demo_target(settings.remediation_state_path),
         )
     except RemediationGateError as exc:
-        store.save(report)
+        store.save(report, expected_version=expected_version)
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    store.save(report)
+    store.save(report, expected_version=expected_version)
     return plan
