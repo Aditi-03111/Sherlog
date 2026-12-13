@@ -46,7 +46,7 @@ def generate_proposed_fix(report: Report) -> ProposedFix:
         )
 
     changed_files = list(suspected.changed_files) if suspected else []
-    if action == RemediationType.ROLLBACK and suspected is not None:
+    if action in (RemediationType.ROLLBACK, RemediationType.CONFIG_CHANGE) and suspected is not None:
         target_svc = (suspected.affected_services or [svc])[0]
         before_cfg: dict[str, object] = {
             "deployment_id": suspected.deployment_id or suspected.change_id,

@@ -5,6 +5,7 @@ services:
       PROMETHEUS_URL: "http://prometheus:9090"
       ALERTMANAGER_URL: "http://alertmanager:9093"
       LOKI_URL: "http://loki:3100"
+      JAEGER_URL: "http://jaeger:16686"
       K8S_NAMESPACE: "production"
     depends_on:
       postgres:
@@ -17,6 +18,8 @@ services:
         condition: service_healthy
       loki:
         condition: service_healthy
+      jaeger:
+        condition: service_started
 
   demo-service:
     image: python:3.14-slim
@@ -25,6 +28,7 @@ services:
       SERVICE_NAME: "checkout"
       SERVICE_NAMESPACE: "production"
       LOKI_PUSH_URL: "http://loki:3100/loki/api/v1/push"
+      OTLP_TRACES_URL: "http://jaeger:4318/v1/traces"
       DEMO_SERVICE_PORT: "8080"
     volumes:
       - ./ops/observability/demo_service.py:/srv/demo_service.py:ro
@@ -33,6 +37,8 @@ services:
     depends_on:
       loki:
         condition: service_healthy
+      jaeger:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/health').status==200 else 1)"]
       interval: 5s
@@ -85,3 +91,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4318:4318"

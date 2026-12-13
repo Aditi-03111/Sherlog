@@ -81,12 +81,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--serve", action="store_true", help="Run the API server")
     parser.add_argument(
+        "--verify-integrations",
+        action="store_true",
+        help="Probe configured live collectors, PostgreSQL, Redis, and LLM provider",
+    )
+    parser.add_argument(
         "--output",
         metavar="PATH",
         default=None,
         help="Write the report as Markdown to this file path",
     )
     args = parser.parse_args(argv)
+
+    if args.verify_integrations:
+        from .eval.verify_integrations import main as verify_main
+
+        verify_argv: list[str] = []
+        if args.service:
+            verify_argv.extend(["--service", args.service])
+        if args.namespace:
+            verify_argv.extend(["--namespace", args.namespace])
+        return verify_main(verify_argv)
 
     if args.serve:
         import uvicorn

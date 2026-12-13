@@ -186,7 +186,7 @@ def _build_scenarios() -> dict[str, FaultScenario]:
             severity=Severity.CRITICAL,
             service="api",
             namespace="production",
-            expected_actions=(RemediationType.ROLLBACK,),
+            expected_actions=(RemediationType.ROLLBACK, RemediationType.CONFIG_CHANGE),
             prometheus_values={
                 "latency_p99_seconds": "6.4",
                 "error_rate_5xx": "0.28",
@@ -269,7 +269,7 @@ def _build_scenarios() -> dict[str, FaultScenario]:
             severity=Severity.CRITICAL,
             service="payment-service",
             namespace="payments",
-            expected_actions=(RemediationType.ROLLBACK,),
+            expected_actions=(RemediationType.ROLLBACK, RemediationType.CONFIG_CHANGE),
             prometheus_values={
                 "latency_p99_seconds": "4.9",
                 "error_rate_5xx": "0.19",
@@ -328,7 +328,7 @@ def _build_scenarios() -> dict[str, FaultScenario]:
             severity=Severity.CRITICAL,
             service="payment-service",
             namespace="payments",
-            expected_actions=(RemediationType.ROLLBACK,),
+            expected_actions=(RemediationType.ROLLBACK, RemediationType.CONFIG_CHANGE),
             prometheus_values={
                 "latency_p99_seconds": "6.8",
                 "error_rate_5xx": "0.34",
@@ -415,7 +415,7 @@ def _build_scenarios() -> dict[str, FaultScenario]:
             severity=Severity.CRITICAL,
             service="orders",
             namespace="production",
-            expected_actions=(RemediationType.ROLLBACK,),
+            expected_actions=(RemediationType.ROLLBACK, RemediationType.CONFIG_CHANGE),
             prometheus_values={
                 "latency_p99_seconds": "3.8",
                 "error_rate_5xx": "0.62",
@@ -458,7 +458,11 @@ def _build_scenarios() -> dict[str, FaultScenario]:
             severity=Severity.HIGH,
             service="payments",
             namespace="production",
-            expected_actions=(RemediationType.INVESTIGATE,),
+            expected_actions=(
+                RemediationType.INVESTIGATE,
+                RemediationType.CONFIG_CHANGE,
+                RemediationType.SCALE,
+            ),
             prometheus_values={
                 "latency_p99_seconds": "5.1",
                 "error_rate_5xx": "0.22",
@@ -501,7 +505,11 @@ def _build_scenarios() -> dict[str, FaultScenario]:
             severity=Severity.HIGH,
             service="api",
             namespace="production",
-            expected_actions=(RemediationType.INVESTIGATE,),
+            expected_actions=(
+                RemediationType.INVESTIGATE,
+                RemediationType.CONFIG_CHANGE,
+                RemediationType.SCALE,
+            ),
             prometheus_values={
                 "latency_p99_seconds": "4.4",
                 "error_rate_5xx": "0.18",

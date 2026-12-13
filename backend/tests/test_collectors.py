@@ -319,3 +319,59 @@ def test_github_live_only_flags_recent_or_matching_commits(sample_incident, monk
     assert outcome.status == CollectorStatus.LIVE
     assert len(items) == 1
     assert items[0].anomalous is False
+
+
+def test_github_live_public_repo_works_without_token(sample_incident, monkeypatch):
+    from datetime import timedelta
+
+    import httpx
+
+    seen_headers = []
+    recent_dt = (sample_incident.created_at - timedelta(minutes=5)).isoformat()
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args, headers=None, **kwargs):
+            seen_headers.append(dict(headers or {}))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            if url.endswith("/commits"):
+                return _FakeResp(
+                    [
+                        {
+                            "sha": "pub1234567",
+                            "commit": {
+                                "message": "api: adjust pool size",
+                                "author": {"date": recent_dt},
+                            },
+                        }
+                    ]
+                )
+            return _FakeResp([])
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    live_settings = Settings(
+        mock_mode=False, github_token=None, github_repo="Aditi-03111/Sherlog"
+    )
+    collector = GitHubCollector(live_settings)
+    assert collector.available() is True
+    items, outcome = collector.collect_with_status(sample_incident)
+
+    assert outcome.status == CollectorStatus.LIVE
+    assert len(items) == 1
+    assert "Authorization" not in seen_headers[0]

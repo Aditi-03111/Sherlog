@@ -6,8 +6,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import joblib
-
 from ..models import (
     CandidateTest,
     SelectedTest,
@@ -195,6 +193,8 @@ class TestSelectionService:
 
     def save_model(self, model_path: str | Path) -> Path:
         """Persist trained Scikit-learn pipeline and metadata with Joblib."""
+        import joblib
+
         if self._pipeline is None:
             raise RuntimeError("Cannot save ML model before a valid pipeline is trained.")
         dest = Path(model_path)
@@ -212,6 +212,8 @@ class TestSelectionService:
 
     def load_model(self, model_path: str | Path) -> bool:
         """Load a persisted Joblib ML pipeline if its feature schema matches cleanly."""
+        import joblib
+
         src = Path(model_path)
         if not src.is_file():
             return False
@@ -272,7 +274,11 @@ class TestSelectionService:
                     affected_services=rec.affected_services,
                 )
                 vec, _, _ = extract_feature_vector(cand, req, history_idx)
-                X.append(vec)
+                # Keep duration out of failure-probability fitting so slow tests are
+                # not falsely assumed more likely to fail; duration still governs cost
+                # budgeting and value-density tie-breaking in `_finalize_selection`.
+                model_vec = [*vec[:-1], 0.0]
+                X.append(model_vec)
                 y.append(1 if rec.outcome in ("failed", "error") else 0)
 
             prior_records.extend(batch)
@@ -352,7 +358,7 @@ class TestSelectionService:
                 meta: list[tuple[CandidateTest, list[str]]] = []
                 for cand in eligible:
                     vec, _, reasons = extract_feature_vector(cand, request, history)
-                    vecs.append(vec)
+                    vecs.append([*vec[:-1], 0.0])
                     meta.append((cand, reasons))
 
                 probs = self._pipeline.predict_proba(vecs)[:, 1]
@@ -386,7 +392,7 @@ class TestSelectionService:
                 selection_mode="sklearn_logistic",
                 model_name="sklearn-logistic-regression-v1",
                 fallback_reason=None,
-                threshold=0.35,
+                threshold=0.45,
             )
 
         if include_baseline_eval and self.historical_records:
@@ -451,6 +457,7 @@ class TestSelectionService:
             req = TestSelectionRequest(
                 changed_files=batch[0].changed_files,
                 affected_services=batch[0].affected_services,
+                max_tests=3,
                 include_playwright=True,
             )
             ml_res = ml_svc.select_tests(req)

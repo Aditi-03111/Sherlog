@@ -84,7 +84,6 @@ def _naive_single_prompt_triage(
     use_real_gemini = (
         not allow_heuristic_baseline
         and not scenario.simulate_llm_error
-        and not settings.mock_mode
         and settings.llm_provider == "gemini"
         and bool(settings.gemini_api_key)
     )
@@ -222,10 +221,38 @@ def _evaluate_aegis_metrics(
         alt_text = " ".join(h.statement.lower() for h in rc.alternative_hypotheses)
         top3 = top1 or (res.action_matched and any(kw in alt_text for kw in scenario.ground_truth_keywords))
 
-    changed_files = [scenario.github_changed_file] if scenario.github_changed_file else []
+    attributed_files: list[str] = []
+    if report.change_attribution:
+        for chg in report.change_attribution.changes:
+            if chg.change_id == suspected_chg or (
+                suspected_chg is None
+                and chg.classification not in ("innocent_unrelated_service", "post_onset_deployment")
+            ):
+                for cf in chg.changed_files:
+                    if cf not in attributed_files:
+                        attributed_files.append(cf)
+    elif scenario.github_changed_file and scenario.ground_truth_blamed_change:
+        attributed_files = [scenario.github_changed_file]
+
+    affected_svcs = [scenario.service]
+    if report.provider_status == "error" and report.provider not in affected_svcs:
+        affected_svcs.append(report.provider)
+
     sel_req = build_selection_request_from_report(
-        affected_services=[scenario.service],
-        changed_files=changed_files,
+        affected_services=affected_svcs,
+        changed_files=attributed_files,
+        dependent_services=(
+            list(report.change_attribution.downstream_services)
+            if report.change_attribution
+            else []
+        ),
+        root_cause_keywords=[
+            rc.summary,
+            *rc.uncertainty_notes,
+            report.provider_error or "",
+        ],
+        incident_severity=report.incident.severity,
+        incident_report_id=report.id,
     )
     sel_req.max_tests = 3
     sel_req.include_playwright = False

@@ -77,6 +77,7 @@ def _build_isolated_env(repo_root: Path) -> dict[str, str]:
     env["OPENBLAS_NUM_THREADS"] = "1"
     env["OMP_NUM_THREADS"] = "1"
     env["MKL_NUM_THREADS"] = "1"
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     return env
 
 
@@ -129,11 +130,11 @@ class IsolatedTestRunner:
         self,
         *,
         repo_root: Path | None = None,
-        timeout_seconds: float = 35.0,
+        timeout_seconds: float = 55.0,
     ) -> None:
         self.repo_root = (repo_root or _resolve_repo_root()).resolve()
         self.allowed_tests_root = (self.repo_root / "backend" / "tests").resolve()
-        self.timeout_seconds = max(2.0, min(60.0, float(timeout_seconds)))
+        self.timeout_seconds = max(2.0, min(120.0, float(timeout_seconds)))
 
     def validate_target(self, test: SelectedTest) -> tuple[bool, str]:
         target = (test.target or "").strip()
@@ -197,8 +198,10 @@ class IsolatedTestRunner:
             abs_target,
             "-q",
             "--no-header",
+            "-o",
+            "addopts=",
             "-p",
-            "no:langsmith",
+            "pytest_asyncio.plugin",
             "--tb=short",
             f"--junitxml={junit_path}",
             "-o",
@@ -254,11 +257,11 @@ class IsolatedTestRunner:
             "import socket\n"
             "s = socket.socket(); s.bind(('127.0.0.1', 0)); port = s.getsockname()[1]; s.close()\n"
             "app = create_app()\n"
-            "cfg = uvicorn.Config(app, host='127.0.0.1', port=port, log_level='error')\n"
+            "cfg = uvicorn.Config(app, host='127.0.0.1', port=port, log_level='critical', timeout_graceful_shutdown=0)\n"
             "srv = uvicorn.Server(cfg)\n"
             "t = threading.Thread(target=srv.run, daemon=True); t.start()\n"
             "import time, urllib.request\n"
-            "for _ in range(40):\n"
+            "for _ in range(100):\n"
             "    try:\n"
             "        if urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1).status == 200:\n"
             "            break\n"
@@ -268,6 +271,8 @@ class IsolatedTestRunner:
             "with sync_playwright() as p:\n"
             "    browser = p.chromium.launch(headless=True)\n"
             "    page = browser.new_page()\n"
+            "    page.route('https://fonts.googleapis.com/**', lambda r: r.fulfill(status=200, content_type='text/css', body=''))\n"
+            "    page.route('https://fonts.gstatic.com/**', lambda r: r.fulfill(status=200, content_type='font/woff2', body=b''))\n"
             "    page.on('pageerror', lambda e: errors.append(str(e)))\n"
             "    page.goto(f'http://127.0.0.1:{port}/ui', wait_until='domcontentloaded')\n"
             "    page.wait_for_selector('#investigate-form')\n"

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
+import incident_agent.store as store_module
 from incident_agent.agent import run_investigation
 from incident_agent.collectors.base import Collector
-from incident_agent.config import Settings
+from incident_agent.config import Settings, get_settings
 from incident_agent.eval import SCENARIOS, evaluate_scenario
 from incident_agent.llm.gemini import GeminiProvider
 from incident_agent.llm.prompts import parse_root_cause
@@ -33,7 +35,20 @@ from incident_agent.store import ReportStore
 from incident_agent.validate import IsolatedTestRunner, run_fix_validation
 
 
-def test_round2_valid_and_invalid_incident_intake():
+@pytest.fixture(autouse=True)
+def _reset_round2_state():
+    get_settings.cache_clear()
+    store_module._store = None
+    yield
+    get_settings.cache_clear()
+    store_module._store = None
+
+
+def test_round2_valid_and_invalid_incident_intake(monkeypatch):
+    monkeypatch.setenv("MOCK_MODE", "true")
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    monkeypatch.delenv("API_AUTH_TOKEN", raising=False)
+    get_settings.cache_clear()
     client = TestClient(create_app())
 
     # Valid submission with explicit incident timestamp & demo flag
@@ -224,7 +239,9 @@ def test_round2_ecommerce_payment_pool_100_to_10_demo_scenario(tmp_path):
     assert report.is_demo is True
     assert "DEMO DATA" in report.incident.title
     assert report.mode == "live"
-    assert res.live_collectors == 7
+    assert res.live_collectors == 7, [
+        (c.source, c.status, c.error) for c in report.collector_statuses
+    ]
     assert res.valid_citations >= 1
     assert res.unverified_citations == 0
 
@@ -280,3 +297,52 @@ def test_round2_ecommerce_payment_pool_100_to_10_demo_scenario(tmp_path):
     record_remediation_decision(report, RemediationDecisionRequest(approved=True, approver="round2-sre"))
     executed = execute_remediation(report, RemediationExecuteRequest(actor="round2-sre"))
     assert executed.execution_status == "executed"
+
+
+def test_round2_verify_integrations_reports_status_without_mock_substitution():
+    from incident_agent.eval.verify_integrations import verify_integrations
+
+    summary = verify_integrations(
+        Settings(mock_mode=True, llm_provider="mock"),
+        include_llm=True,
+    )
+    assert summary.error_count == 0
+    assert summary.verified_live_count == 0
+    # 7 collectors + postgres + redis + llm:mock = 10 checks
+    assert len(summary.checks) == 10
+    assert all(c.status == "unconfigured" for c in summary.checks)
+
+
+def test_round2_proposed_fix_derives_pool_diff_for_config_change_action():
+    from incident_agent.models import ChangeAttributionReport, ChangeRecord, Report, RootCause
+    from incident_agent.validate import generate_proposed_fix
+
+    report = Report(
+        incident=Incident(title="Payment pool bottleneck", service="payment-service"),
+        root_cause=RootCause(
+            summary="DB_POOL_SIZE reduced from 100 to 10",
+            recommended_action=RemediationType.CONFIG_CHANGE,
+        ),
+        change_attribution=ChangeAttributionReport(
+            incident_onset_at=Incident(title="x").created_at,
+            suspected_service="payment-service",
+            suspected_change_id="gh_dep_412",
+            changes=[
+                ChangeRecord(
+                    change_id="gh_dep_412",
+                    source="github",
+                    changed_files=["services/payment-service/config.py"],
+                    config_changes=[
+                        "services/payment-service/config.py: -DB_POOL_SIZE = 100",
+                        "services/payment-service/config.py: +DB_POOL_SIZE = 10",
+                    ],
+                    affected_services=["payment-service"],
+                )
+            ],
+        ),
+    )
+    fix = generate_proposed_fix(report)
+    assert fix.action_type == RemediationType.ROLLBACK
+    assert fix.before_config.get("DB_POOL_SIZE") == 10
+    assert fix.after_config.get("DB_POOL_SIZE") == 100
+    assert "+DB_POOL_SIZE = 100" in fix.config_diff

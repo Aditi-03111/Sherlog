@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlparse
 SERVICE_NAME = os.environ.get("SERVICE_NAME", "checkout")
 NAMESPACE = os.environ.get("SERVICE_NAMESPACE", "production")
 LOKI_URL = os.environ.get("LOKI_PUSH_URL", "http://loki:3100/loki/api/v1/push")
+OTLP_TRACES_URL = os.environ.get("OTLP_TRACES_URL", "")
 PORT = int(os.environ.get("DEMO_SERVICE_PORT", "8080"))
 
 BUCKETS = [0.1, 0.5, 1.0, 2.5, 5.0, 10.0]
@@ -84,6 +85,106 @@ def _push_loki(line: str, level: str) -> None:
         pass
 
 
+def _push_otlp_trace(*, error: bool, duration_ms: float) -> None:
+    if not OTLP_TRACES_URL:
+        return
+    import secrets
+
+    trace_id = secrets.token_hex(16)
+    edge_span = secrets.token_hex(8)
+    svc_span = secrets.token_hex(8)
+    db_span = secrets.token_hex(8)
+    now_ns = time.time_ns()
+    dur_ns = int(duration_ms * 1_000_000)
+    db_dur_ns = max(1_000_000, int(dur_ns * 0.92))
+    status_obj = {"code": 2 if error else 1}
+    db_attrs = [{"key": "db.system", "value": {"stringValue": "postgresql"}}]
+    if error:
+        db_attrs.append({"key": "error", "value": {"boolValue": True}})
+        db_attrs.append(
+            {
+                "key": "error.message",
+                "value": {"stringValue": "QueuePool limit of size 5 overflow 10 reached"},
+            }
+        )
+
+    payload = {
+        "resourceSpans": [
+            {
+                "resource": {
+                    "attributes": [{"key": "service.name", "value": {"stringValue": "edge-gateway"}}]
+                },
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": trace_id,
+                                "spanId": edge_span,
+                                "name": "POST /checkout",
+                                "startTimeUnixNano": str(now_ns - dur_ns),
+                                "endTimeUnixNano": str(now_ns),
+                                "status": status_obj,
+                            }
+                        ]
+                    }
+                ],
+            },
+            {
+                "resource": {
+                    "attributes": [{"key": "service.name", "value": {"stringValue": SERVICE_NAME}}]
+                },
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": trace_id,
+                                "spanId": svc_span,
+                                "parentSpanId": edge_span,
+                                "name": f"{SERVICE_NAME}.handle",
+                                "startTimeUnixNano": str(now_ns - dur_ns + 500_000),
+                                "endTimeUnixNano": str(now_ns),
+                                "status": status_obj,
+                            }
+                        ]
+                    }
+                ],
+            },
+            {
+                "resource": {
+                    "attributes": [{"key": "service.name", "value": {"stringValue": "postgres"}}]
+                },
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": trace_id,
+                                "spanId": db_span,
+                                "parentSpanId": svc_span,
+                                "name": "db.pool.acquire",
+                                "startTimeUnixNano": str(now_ns - db_dur_ns),
+                                "endTimeUnixNano": str(now_ns),
+                                "attributes": db_attrs,
+                                "status": status_obj,
+                            }
+                        ]
+                    }
+                ],
+            },
+        ]
+    }
+    req = urllib.request.Request(
+        OTLP_TRACES_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2):
+            pass
+    except Exception:
+        pass
+
+
 def _traffic_loop() -> None:
     tick = 0
     while True:
@@ -92,6 +193,7 @@ def _traffic_loop() -> None:
         tick += 1
         if mode == "db_pool":
             _record_sample(latency_s=6.4, status=503, cpu_delta=0.18, mem_bytes=482_344_960)
+            _push_otlp_trace(error=True, duration_ms=6400.0)
             if tick % 2 == 0:
                 _push_loki(
                     "ERROR checkout.db psycopg2.OperationalError: connection timed out — "
@@ -107,6 +209,7 @@ def _traffic_loop() -> None:
             _record_sample(latency_s=0.14, status=200, cpu_delta=0.03, mem_bytes=268_435_456)
             if tick % 5 == 0:
                 _push_loki("INFO checkout.http GET /health 200 latency=140ms", level="info")
+                _push_otlp_trace(error=False, duration_ms=140.0)
         time.sleep(1.0)
 
 

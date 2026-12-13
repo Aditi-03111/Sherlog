@@ -11,7 +11,6 @@ from fastapi.responses import PlainTextResponse
 from ..agent import run_investigation
 from ..collectors import build_collectors
 from ..config import get_settings
-from ..eval.benchmark import run_benchmark_comparison
 from ..eval.fault_injection import SCENARIOS, evaluate_payment_challenge, evaluate_scenario
 from ..eval.payment_demo import DEGRADED_POOL_SIZE, HEALTHY_POOL_SIZE, measure_checkout
 from ..models import (
@@ -299,6 +298,8 @@ def run_eval_benchmark(
 ) -> dict:
     """Run all 10 scenarios comparing AEGIS against Naive Single-Prompt LLM Triage."""
     from dataclasses import asdict
+
+    from ..eval.benchmark import run_benchmark_comparison
 
     settings = get_settings()
     if allow_heuristic_baseline:

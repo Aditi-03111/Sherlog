@@ -251,3 +251,38 @@ def test_joblib_model_persistence_retrain_and_incident_aware_selection(tmp_path)
     r_ret = client.post("/validate/retrain?use_benchmark_history=true")
     assert r_ret.status_code == 200
     assert r_ret.json()["ml_active"] is True
+
+
+def test_ml_selection_decouples_duration_bias_and_covers_demo_services():
+    history = build_synthetic_training_history()
+    svc = TestSelectionService(historical_records=history, min_training_samples=12)
+    assert svc._pipeline is not None
+    assert svc._feature_coefs[-1] == 0.0
+
+    comp = svc.evaluate_against_baseline(history)
+    assert comp.ml_active is True
+    assert comp.ml_recall == 1.0
+    assert comp.ml_f1 >= comp.baseline_f1
+
+    pay_res = svc.select_tests(
+        TestSelectionRequest(
+            changed_files=["services/payment-service/config.py"],
+            affected_services=["payment-service"],
+            max_tests=3,
+            include_playwright=False,
+        )
+    )
+    assert "backend/tests/test_store.py" in [t.test_id for t in pay_res.selected_tests]
+
+    orders_res = svc.select_tests(
+        TestSelectionRequest(
+            changed_files=["services/orders/config.yaml"],
+            affected_services=["orders"],
+            max_tests=2,
+            include_playwright=False,
+        )
+    )
+    assert any(
+        t.test_id in ("backend/tests/test_collectors.py", "backend/tests/test_agent.py")
+        for t in orders_res.selected_tests
+    )

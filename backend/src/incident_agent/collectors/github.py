@@ -78,7 +78,7 @@ class GitHubCollector(Collector):
     name = "github"
 
     def available(self) -> bool:
-        return bool(self.settings.github_token and self.settings.github_repo)
+        return bool(self.settings.github_repo)
 
     def _mock(self, incident: Incident) -> list[Evidence]:
         now = incident.reference_time
@@ -141,9 +141,11 @@ class GitHubCollector(Collector):
         repo = self.settings.github_repo
         api_base = self.settings.github_api_base.rstrip("/")
         headers = {
-            "Authorization": f"Bearer {self.settings.github_token}",
             "Accept": "application/vnd.github+json",
+            "User-Agent": "aegis-sre-agent",
         }
+        if self.settings.github_token:
+            headers["Authorization"] = f"Bearer {self.settings.github_token}"
         per_page = 15 if getattr(self, "_lookback_minutes", 15) > 15 else 5
         timeout = float(getattr(self.settings, "collector_timeout_seconds", 10.0))
 

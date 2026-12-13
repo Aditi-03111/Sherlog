@@ -504,7 +504,7 @@ class ValidateReportRequest(BaseModel):
 
     budget_ms: Optional[float] = None
     max_tests: Optional[int] = 4
-    timeout_seconds: float = Field(35.0, ge=2.0, le=60.0)
+    timeout_seconds: float = Field(55.0, ge=2.0, le=120.0)
     use_benchmark_history: bool = True
     include_playwright: bool = True
     git_base_ref: Optional[str] = None
