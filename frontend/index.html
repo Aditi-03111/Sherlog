@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/styles.css?v=typography-1">
+  <link rel="stylesheet" href="/static/styles.css?v=typography-2">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -906,6 +906,15 @@
   <footer class="console-footer">
     <div class="console-footer-inner">
       <span>&gt;_ aegis — evidence-grounded root-cause intelligence · zero autonomous mutations</span>
+      <div id="th">
+        <span class="l">THEME:</span>
+        <button type="button" class="on" data-t="phosphor"><i style="background:#6dff8a"></i>Phosphor</button>
+        <button type="button" data-t="amber"><i style="background:#ffa53d"></i>Amber</button>
+        <button type="button" data-t="ice"><i style="background:#5cc3ff"></i>Ice</button>
+        <button type="button" data-t="magenta"><i style="background:#ff3fb4"></i>Magenta</button>
+        <button type="button" data-t="mono"><i style="background:#f2f2f2"></i>Mono</button>
+        <button type="button" data-t="paper"><i style="border:1px solid #888"></i>Paper</button>
+      </div>
       <div class="footer-links">
         <a href="/">[home]</a>
         <a href="/health" target="_blank" rel="noopener">[GET /health]</a>
@@ -914,17 +923,6 @@
       </div>
     </div>
   </footer>
-
-  <!-- Synchronized CRT Theme Bar (matches landing page) -->
-  <div id="th">
-    <span class="l">THEME:</span>
-    <button type="button" class="on" data-t="phosphor"><i style="background:#6dff8a"></i>Phosphor</button>
-    <button type="button" data-t="amber"><i style="background:#ffa53d"></i>Amber</button>
-    <button type="button" data-t="ice"><i style="background:#5cc3ff"></i>Ice</button>
-    <button type="button" data-t="magenta"><i style="background:#ff3fb4"></i>Magenta</button>
-    <button type="button" data-t="mono"><i style="background:#f2f2f2"></i>Mono</button>
-    <button type="button" data-t="paper"><i style="border:1px solid #888"></i>Paper</button>
-  </div>
 
   <dialog id="api-auth-dialog" aria-labelledby="api-auth-heading">
     <form id="api-auth-form" class="dialog-surface" method="dialog">
