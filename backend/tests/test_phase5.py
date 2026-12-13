@@ -81,6 +81,13 @@ def test_bad_record(bad):
         list(ingest([dict(ROW, **bad)]))
 
 
+def test_commit_history_utc_offsets():
+    same_instant = dict(ROW, timestamp="2025-10-01T05:30:00+05:30")
+    assert len(list(ingest([ROW, same_instant, ROW]))) == 3
+    with pytest.raises(ValueError, match="timezone-aware"):
+        list(ingest([dict(ROW, timestamp="2025-10-01T00:00:00")]))
+
+
 def test_prior_only():
     rows = {1: {k: [(10, 0)] for k in "abcd"}, 257: {k: [(2, 1)] for k in "abcde"}}
     a = replay(rows)["ledger"][0]

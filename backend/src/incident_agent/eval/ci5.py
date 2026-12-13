@@ -22,7 +22,11 @@ def ingest(records):
         cid, tid = row.get("commit_id"), row.get("test_id")
         if not all(isinstance(x, str) and x.strip() for x in (cid, tid)):
             raise ValueError("Missing IDs")
-        stamp = datetime.fromisoformat(row.get("timestamp") or "")
+        timestamp = row.get("timestamp") or ""
+        # Python 3.10 requires an explicit offset for UTC.
+        if timestamp.endswith("Z"):
+            timestamp = timestamp[:-1] + "+00:00"
+        stamp = datetime.fromisoformat(timestamp)
         if stamp.tzinfo is None or (last and stamp < last):
             raise ValueError("Expected chronological timezone-aware timestamps")
         last = stamp
