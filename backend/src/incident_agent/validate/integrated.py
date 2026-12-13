@@ -8,7 +8,13 @@ from pathlib import Path
 
 from ..models import SelectedTest, TestSelectionResult
 from .catalog import default_test_catalog, load_persisted_test_history
-from .features import FEATURE_NAMES, HistoryIndex, extract_feature_vector, is_high_risk_change, is_ui_relevant_change
+from .features import (
+    FEATURE_NAMES,
+    HistoryIndex,
+    extract_feature_vector,
+    is_high_risk_change,
+    is_ui_relevant_change,
+)
 from .selector import DeterministicTestSelector
 
 ROOT = Path(__file__).resolve().parents[3] / "ml_artifacts"
@@ -80,9 +86,9 @@ def _rule_plan(signals, cap, budget):
 
 
 def select(req, settings, *, demo=False, catalog=None):
+    from ..eval.critical import risk_signal
     from ..eval.history_v2 import COVERAGE
     from ..eval.priority import signal
-    from ..eval.critical import risk_signal
     from ..eval.scale5 import solve
 
     roster = default_test_catalog() if catalog is None else catalog

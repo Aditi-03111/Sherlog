@@ -1,7 +1,8 @@
 """Replay earlier critical swaps and remove the Phase 3 time penalty for diagnosis."""
-from incident_agent.eval import eval_priority as p
 import json
 from collections import Counter
+
+from incident_agent.eval import eval_priority as p
 
 if __name__ == "__main__":
     runs=json.loads((p.OUT/'results.json').read_bytes())['seeds']
@@ -11,7 +12,8 @@ if __name__ == "__main__":
      key,m,h,prior=p.fit(prefix)
      weights=runs[str(seed)]['weights']
      for c,it,vals in p.prepare(prefix,held,m,h,prior):
-      if c['incident_severity']!='critical': continue
+      if c['incident_severity']!='critical':
+          continue
       truth={r['test_id'] for r in c['runs'] if r['regression_relevant']}
       for k,z in out.items():
        limits=p.LIMITS[k]

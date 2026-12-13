@@ -1,12 +1,12 @@
 """Separate validation probes. Never use these measurements for policy fitting."""
-from collections import Counter
-from copy import deepcopy
 import json
 import random
 import tracemalloc
+from collections import Counter
+from copy import deepcopy
 
 from .bench5 import OUT
-from .cal5 import prev, p4, fit
+from .cal5 import fit, p4, prev
 from .scale5 import solve
 
 
@@ -42,11 +42,11 @@ def probe():
         total = Counter()
         for c, items, values in prev.prepare(prefix, group, models, h, past):
             raw = values["phase2"]
-            scores = dict(zip(raw, map(float, maps[config["choice"]](list(raw.values())))))
+            scores = dict(zip(raw, map(float, maps[config["choice"]](list(raw.values()))), strict=False))
             kw = dict(files=c["changed_files"], coverage=coverage,
                       critical=c["incident_severity"]=="critical",
                       risk_weight=config["w4"][0], penalty=config["w4"][1])
-            def plan(p):
+            def plan(p, items=items, kw=kw):
                 return solve(items, p, **kw, budget_ms=30000, work=4096, memory_mb=2)
             selected = set(plan(scores).selected)
             if case == "reference":
@@ -55,11 +55,11 @@ def probe():
                 refs = dict(random={k:rng.random() for k in raw}, rule=values["fallback"],
                             history={r["test_id"]:r["historical_failure_rate"] for r in c["runs"]},
                             short={t.test_id:1/t.duration_ms for t in items}, p2=raw)
-                jobs = {k:lambda p=p:prev.reference(items,p,budget_ms=30000) for k,p in refs.items()}
-                jobs.update(p3=lambda:prev.policy(items,values,dict(budget_ms=30000),config["w3"]),
-                            p4=lambda:p4.planner(c,items,values,data["tests"]).select(
+                jobs = {k:lambda p=p, items=items:prev.reference(items,p,budget_ms=30000) for k,p in refs.items()}
+                jobs.update(p3=lambda items=items, values=values:prev.policy(items,values,dict(budget_ms=30000),config["w3"]),
+                            p4=lambda c=c, items=items, kw=kw, values=values:p4.planner(c,items,values,data["tests"]).select(
                                 budget_ms=30000,risk_weight=kw["risk_weight"],penalty=kw["penalty"]),
-                            raw5=lambda:plan(raw), cal5=lambda:plan(scores))
+                            raw5=lambda raw=raw:plan(raw), cal5=lambda scores=scores:plan(scores))
                 for k, fn in jobs.items():
                     tracemalloc.start()
                     fn()

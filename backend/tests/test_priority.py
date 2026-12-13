@@ -5,7 +5,8 @@ import pytest
 
 from incident_agent.eval import eval_priority as ev
 from incident_agent.eval.priority import Signal, prioritize, signal
-from incident_agent.models import CandidateTest, TestSelectionRequest as Request
+from incident_agent.models import CandidateTest
+from incident_agent.models import TestSelectionRequest as Request
 
 
 def item(key, ms=1000, score=.5, **kw):

@@ -3,8 +3,14 @@ import numpy as np
 from scipy.special import logit
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (average_precision_score, brier_score_loss, log_loss,
-                             precision_recall_curve, roc_auc_score)
+from sklearn.metrics import (
+    average_precision_score,
+    brier_score_loss,
+    log_loss,
+    precision_recall_curve,
+    roc_auc_score,
+)
+
 from . import eval_critical as p4
 from .eval_critical import prev
 
@@ -69,4 +75,4 @@ def reliability(y, x):
     return dict(brier=float(brier_score_loss(y, x)), logloss=float(log_loss(y, x)),
                 ece=sum(n*d for n, d in errors)/len(y), mce=max(d for _, d in errors),
                 auc=float(roc_auc_score(y, x)), ap=float(average_precision_score(y, x)),
-                bins=bins, pr=list(zip(recall.tolist(), precision.tolist())))
+                bins=bins, pr=list(zip(recall.tolist(), precision.tolist(), strict=False)))

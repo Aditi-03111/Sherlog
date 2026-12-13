@@ -1,0 +1,137 @@
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "${AEGIS_HTTP_PORT:-8000}:80"
+    volumes:
+      - ./ops/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      app-1:
+        condition: service_healthy
+      app-2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  app-1:
+    image: aegis:demo
+    build:
+      context: .
+      target: demo
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MOCK_MODE: "${MOCK_MODE:-true}"
+      APP_INSTANCE_ID: "aegis-api-1"
+      DATABASE_URL: "postgresql+psycopg2://incident:incident@postgres:5432/incidents"
+      REDIS_URL: "redis://redis:6379/0"
+      DB_POOL_SIZE: "${DB_POOL_SIZE:-10}"
+      DB_MAX_OVERFLOW: "${DB_MAX_OVERFLOW:-20}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  app-2:
+    image: aegis:demo
+    pull_policy: never
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MOCK_MODE: "${MOCK_MODE:-true}"
+      APP_INSTANCE_ID: "aegis-api-2"
+      DATABASE_URL: "postgresql+psycopg2://incident:incident@postgres:5432/incidents"
+      REDIS_URL: "redis://redis:6379/0"
+      DB_POOL_SIZE: "${DB_POOL_SIZE:-10}"
+      DB_MAX_OVERFLOW: "${DB_MAX_OVERFLOW:-20}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-1:
+    image: aegis:demo
+    pull_policy: never
+    command: ["python", "-m", "incident_agent.worker", "--worker-id", "aegis-worker-1"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MOCK_MODE: "${MOCK_MODE:-true}"
+      APP_INSTANCE_ID: "aegis-worker-1"
+      DATABASE_URL: "postgresql+psycopg2://incident:incident@postgres:5432/incidents"
+      REDIS_URL: "redis://redis:6379/0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from incident_agent.store import get_store; s=get_store(); s.check_database(); assert s._redis is not None and s._redis.ping()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  worker-2:
+    image: aegis:demo
+    pull_policy: never
+    command: ["python", "-m", "incident_agent.worker", "--worker-id", "aegis-worker-2"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MOCK_MODE: "${MOCK_MODE:-true}"
+      APP_INSTANCE_ID: "aegis-worker-2"
+      DATABASE_URL: "postgresql+psycopg2://incident:incident@postgres:5432/incidents"
+      REDIS_URL: "redis://redis:6379/0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from incident_agent.store import get_store; s=get_store(); s.check_database(); assert s._redis is not None and s._redis.ping()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: incident
+      POSTGRES_PASSWORD: incident
+      POSTGRES_DB: incidents
+    volumes:
+      - pgdata_scale:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_HOST_PORT:-15432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U incident -d incidents"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_HOST_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata_scale:

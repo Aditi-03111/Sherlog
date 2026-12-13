@@ -8,9 +8,9 @@ from pathlib import Path
 from statistics import pvariance
 
 from ..models import CandidateTest, TestHistoryRecord, TestSelectionRequest
-from .frozen_catalog import default_test_catalog
 from ..validate.features import FEATURE_NAMES, HistoryIndex, extract_feature_vector
 from ..validate.selector import DeterministicTestSelector
+from .frozen_catalog import default_test_catalog
 
 SEED = 260213
 SIZES = {"train": 400, "validation": 100, "test": 200}
@@ -322,7 +322,7 @@ def summarize(data):
         groups = [c for c in data["commits"] if c["split"] == s]
         runs = [r for c in groups for r in c["runs"]]
         variance = {k: round(pvariance(col), 9)
-                    for k, col in zip(FEATURE_NAMES, zip(*vectors[s]), strict=True)}
+                    for k, col in zip(FEATURE_NAMES, zip(*vectors[s], strict=False), strict=True)}
         check(all(counts[k] for k in (*KINDS, "relevant_pass", "irrelevant_nonpass",
                                      "relevant_unselected", "irrelevant_selected")), "missing diversity")
         check(variance["dependency_match"] > .01 and variance["incident_risk_score"] > .01,
@@ -348,7 +348,7 @@ def main():
     raw = encode(data)
     metadata = dict(version=2, seed=SEED, source="synthetic catalog replay; no production data",
                     generator="incident_agent.eval.history_v2", sha256=hashlib.sha256(raw).hexdigest(),
-                    scenario_weights=dict(zip(KINDS, WEIGHTS)), split_seeds={
+                    scenario_weights=dict(zip(KINDS, WEIGHTS, strict=False)), split_seeds={
                         s: SEED+i for i,s in enumerate(SIZES)}, splits=summary)
     ROOT.mkdir(parents=True, exist_ok=True)
     (ROOT/"history.json").write_bytes(raw)

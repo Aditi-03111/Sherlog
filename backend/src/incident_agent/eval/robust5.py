@@ -1,7 +1,8 @@
 """Policy stress only, fixed scores, no model fitting or access to assessment."""
 import json
 from dataclasses import replace
-from .bench5 import fixture, OUT
+
+from .bench5 import OUT, fixture
 from .scale5 import solve
 
 

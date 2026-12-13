@@ -8,7 +8,7 @@ from itertools import product
 import numpy as np
 from scipy.stats import t
 
-from .eval5 import SEEDS, OUT, metrics
+from .eval5 import OUT, SEEDS, metrics
 
 
 def paired(values):
@@ -76,7 +76,7 @@ def verify(seed, data):
 
 def analyze():
     runs = [json.loads((OUT/f"{s}.json").read_text()) for s in SEEDS]
-    for seed, run in zip(SEEDS, runs):
+    for seed, run in zip(SEEDS, runs, strict=False):
         verify(seed, run)
     comparisons = {}
     for k in ("recall", "critical_recall"):

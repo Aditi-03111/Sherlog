@@ -24,8 +24,8 @@ def test_target_is_independent_and_training_only(dataset):
     assert {r.commit_sha for r in records} == {
         c["commit_sha"] for c in dataset["commits"] if c["split"] == "train"
     }
-    assert any(target and record.outcome == "passed" for target, record in zip(y, records))
-    assert any(not target and record.outcome != "passed" for target, record in zip(y, records))
+    assert any(target and record.outcome == "passed" for target, record in zip(y, records, strict=False))
+    assert any(not target and record.outcome != "passed" for target, record in zip(y, records, strict=False))
     bad = deepcopy(dataset)
     bad["commits"][0]["runs"][0]["regression_relevant"] = "false"
     with pytest.raises(ValueError):
@@ -52,7 +52,7 @@ def test_adapter_matches_inference_and_real_selector(dataset, fitted):
     c, vectors, _, picked = next(b for b in exp.v2.batches(dataset)
                                  if b[0]["split"] == "validation")
     req, tests, x = exp.context(dataset, c, history)
-    by_id = dict(zip([r["test_id"] for r in c["runs"]], vectors))
+    by_id = dict(zip([r["test_id"] for r in c["runs"]], vectors, strict=False))
     np.testing.assert_allclose(x, [by_id[t.test_id] for t in tests])
     assert picked == {t.test_id for t in exp.RULE.select(tests, req, history).selected_tests}
     for estimator in (legacy._pipeline, models["logistic"]):

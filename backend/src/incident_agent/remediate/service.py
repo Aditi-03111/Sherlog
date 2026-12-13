@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ..config import get_settings
 from ..eval.payment_demo import verify_payment_recovery
@@ -47,14 +48,37 @@ class RemediationGateError(RuntimeError):
 class IsolatedDemoTarget:
     """Thread-safe isolated demo-environment state target (zero production mutation)."""
 
-    def __init__(self, state_path: Optional[str | Path] = None, *, initial_pool_size: int = 5) -> None:
+    _REDIS_STATE_KEY = "aegis:demo_target:services"
+
+    def __init__(
+        self,
+        state_path: Optional[str | Path] = None,
+        *,
+        initial_pool_size: int = 5,
+        redis_client: Any = None,
+        lock_provider: Optional[Callable[[str], Any]] = None,
+    ) -> None:
         self._lock = Lock()
         self._state_path = Path(state_path) if state_path else None
         self._services: dict[str, dict[str, Any]] = {}
         self._initial_pool_size = initial_pool_size
+        self._redis = redis_client
+        self._lock_provider = lock_provider
         self._load_state()
 
     def _load_state(self) -> None:
+        if self._redis is not None:
+            try:
+                raw_redis = self._redis.get(self._REDIS_STATE_KEY)
+                if raw_redis:
+                    parsed = json.loads(raw_redis)
+                    if isinstance(parsed, dict):
+                        self._services = {
+                            str(k): dict(v) for k, v in parsed.items() if isinstance(v, dict)
+                        }
+                        return
+            except Exception:  # noqa: BLE001 - fall back to disk/memory
+                pass
         if self._state_path is None or not self._state_path.is_file():
             return
         try:
@@ -67,24 +91,37 @@ class IsolatedDemoTarget:
             pass
 
     def _save_state_locked(self) -> None:
+        serialized = json.dumps(self._services, indent=2)
+        if self._redis is not None:
+            try:
+                self._redis.set(self._REDIS_STATE_KEY, serialized)
+            except Exception:  # noqa: BLE001
+                pass
         if self._state_path is None:
             return
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
-        self._state_path.write_text(json.dumps(self._services, indent=2), encoding="utf-8")
+        self._state_path.write_text(serialized, encoding="utf-8")
+
+    def _distributed_guard(self):
+        if self._lock_provider is not None:
+            return self._lock_provider("demo_target:services")
+        return nullcontext()
 
     def get_service_state(self, service: str) -> dict[str, Any]:
-        with self._lock:
-            if service not in self._services:
-                self._services[service] = {
-                    "service": service,
-                    "active_change": "current_faulty_release",
-                    "SQLALCHEMY_POOL_SIZE": self._initial_pool_size,
-                    "memory_limit": "256Mi",
-                    "replicas": 2,
-                    "restart_count": 0,
-                    "healthy": False,
-                }
-            return deepcopy(self._services[service])
+        with self._distributed_guard():
+            with self._lock:
+                self._load_state()
+                if service not in self._services:
+                    self._services[service] = {
+                        "service": service,
+                        "active_change": "current_faulty_release",
+                        "SQLALCHEMY_POOL_SIZE": self._initial_pool_size,
+                        "memory_limit": "256Mi",
+                        "replicas": 2,
+                        "restart_count": 0,
+                        "healthy": False,
+                    }
+                return deepcopy(self._services[service])
 
     def apply_allowlisted_action(
         self, action: str, service: str, after_config: dict[str, Any]
@@ -93,45 +130,47 @@ class IsolatedDemoTarget:
             raise RemediationGateError(
                 f"Action '{action}' is not in the allowlisted demo remediation set."
             )
-        with self._lock:
-            state = self._services.setdefault(
-                service,
-                {
-                    "service": service,
-                    "active_change": "current_faulty_release",
-                    "SQLALCHEMY_POOL_SIZE": self._initial_pool_size,
-                    "memory_limit": "256Mi",
-                    "replicas": 2,
-                    "restart_count": 0,
-                    "healthy": False,
-                },
-            )
-            before = deepcopy(state)
-            if action == "rollback_demo_config":
-                state["active_change"] = after_config.get(
-                    "commit_sha", "previous_known_good"
+        with self._distributed_guard():
+            with self._lock:
+                self._load_state()
+                state = self._services.setdefault(
+                    service,
+                    {
+                        "service": service,
+                        "active_change": "current_faulty_release",
+                        "SQLALCHEMY_POOL_SIZE": self._initial_pool_size,
+                        "memory_limit": "256Mi",
+                        "replicas": 2,
+                        "restart_count": 0,
+                        "healthy": False,
+                    },
                 )
-                if "SQLALCHEMY_POOL_SIZE" in after_config:
-                    state["SQLALCHEMY_POOL_SIZE"] = after_config["SQLALCHEMY_POOL_SIZE"]
-                else:
-                    state["SQLALCHEMY_POOL_SIZE"] = 20
-                state["healthy"] = True
-            elif action == "scale_demo_memory":
-                state["memory_limit"] = after_config.get(
-                    "resources.limits.memory", "512Mi"
-                )
-                state["replicas"] = after_config.get("replicas", 3)
-                state["healthy"] = True
-            elif action == "restart_demo_service":
-                state["restart_count"] = int(state.get("restart_count", 0)) + 1
-                state["healthy"] = True
-            elif action == "adjust_demo_db_pool":
-                state["SQLALCHEMY_POOL_SIZE"] = after_config.get(
-                    "SQLALCHEMY_POOL_SIZE", 20
-                )
-                state["healthy"] = True
-            self._save_state_locked()
-            return {"before": before, "after": deepcopy(state)}
+                before = deepcopy(state)
+                if action == "rollback_demo_config":
+                    state["active_change"] = after_config.get(
+                        "commit_sha", "previous_known_good"
+                    )
+                    if "SQLALCHEMY_POOL_SIZE" in after_config:
+                        state["SQLALCHEMY_POOL_SIZE"] = after_config["SQLALCHEMY_POOL_SIZE"]
+                    else:
+                        state["SQLALCHEMY_POOL_SIZE"] = 20
+                    state["healthy"] = True
+                elif action == "scale_demo_memory":
+                    state["memory_limit"] = after_config.get(
+                        "resources.limits.memory", "512Mi"
+                    )
+                    state["replicas"] = after_config.get("replicas", 3)
+                    state["healthy"] = True
+                elif action == "restart_demo_service":
+                    state["restart_count"] = int(state.get("restart_count", 0)) + 1
+                    state["healthy"] = True
+                elif action == "adjust_demo_db_pool":
+                    state["SQLALCHEMY_POOL_SIZE"] = after_config.get(
+                        "SQLALCHEMY_POOL_SIZE", 20
+                    )
+                    state["healthy"] = True
+                self._save_state_locked()
+                return {"before": before, "after": deepcopy(state)}
 
 
 _demo_target = IsolatedDemoTarget()
@@ -140,13 +179,24 @@ _demo_registry_lock = Lock()
 
 
 def get_demo_target(state_path: Optional[str | Path] = None) -> IsolatedDemoTarget:
+    from ..store import get_store
+
+    store = get_store()
+    redis_client = store._redis if store.settings.redis_url else None
+    lock_provider = store.acquire_lock if redis_client is not None else None
     if not state_path:
+        if redis_client is not None:
+            return IsolatedDemoTarget(redis_client=redis_client, lock_provider=lock_provider)
         return _demo_target
     key = str(Path(state_path).resolve())
     with _demo_registry_lock:
         target = _demo_targets_by_path.get(key)
         if target is None:
-            target = IsolatedDemoTarget(state_path=key)
+            target = IsolatedDemoTarget(
+                state_path=key,
+                redis_client=redis_client,
+                lock_provider=lock_provider,
+            )
             _demo_targets_by_path[key] = target
         return target
 

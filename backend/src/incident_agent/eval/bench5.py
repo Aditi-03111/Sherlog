@@ -5,6 +5,7 @@ import statistics
 import time
 import tracemalloc
 from pathlib import Path
+
 from .priority import Signal
 from .scale5 import solve
 
@@ -50,7 +51,7 @@ def benchmark():
         for method in ("exact", "greedy", "dp", "hybrid", "auto"):
             if n > 18 and method == "exact":
                 continue
-            r, ms, peak = measure(lambda: solve(items, scores, critical=True,
+            r, ms, peak = measure(lambda budget=budget, items=items, method=method, scores=scores: solve(items, scores, critical=True,
                                                 algorithm=method, budget_ms=budget))
             if method == "exact":
                 best = r.score

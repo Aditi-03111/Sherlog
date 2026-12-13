@@ -199,8 +199,8 @@ class Collector(ABC):
 
 def local_fixture_options(base: str) -> dict:
     """Direct HTTP only for loopback fixtures. Leave remote TLS and proxies intact."""
-    from urllib.parse import urlsplit
     import ssl
+    from urllib.parse import urlsplit
 
     url = urlsplit(base)
     if url.scheme == "http" and url.hostname == "127.0.0.1":

@@ -13,7 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .api import router
 from .config import get_settings
-from .store import ReportStoreUnavailable
+from .jobs import JobQueueUnavailable
+from .store import ReportConcurrencyError, ReportStoreUnavailable
 
 
 def _resolve_frontend_dir() -> Path:
@@ -51,6 +52,14 @@ def create_app() -> FastAPI:
     @app.exception_handler(ReportStoreUnavailable)
     async def report_storage_unavailable(_: Request, exc: ReportStoreUnavailable) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(JobQueueUnavailable)
+    async def job_queue_unavailable(_: Request, exc: JobQueueUnavailable) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(ReportConcurrencyError)
+    async def report_concurrency_conflict(_: Request, exc: ReportConcurrencyError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:

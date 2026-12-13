@@ -80,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=[s.value for s in Severity],
     )
     parser.add_argument("--serve", action="store_true", help="Run the API server")
+    parser.add_argument("--worker", action="store_true", help="Run the background worker")
     parser.add_argument(
         "--verify-integrations",
         action="store_true",
@@ -102,6 +103,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.namespace:
             verify_argv.extend(["--namespace", args.namespace])
         return verify_main(verify_argv)
+
+    if args.worker:
+        from .worker import main as worker_main
+
+        return worker_main([])
 
     if args.serve:
         import uvicorn

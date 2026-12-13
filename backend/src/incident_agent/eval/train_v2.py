@@ -2,7 +2,6 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
 
 import joblib
 import numpy as np
@@ -12,11 +11,16 @@ from sklearn.ensemble import RandomForestClassifier
 
 from ..models import CandidateTest
 from ..validate.features import (
-    FEATURE_NAMES, HistoryIndex, extract_feature_vector, is_high_risk_change,
+    FEATURE_NAMES,
+    HistoryIndex,
+    extract_feature_vector,
+    is_high_risk_change,
     is_ui_relevant_change,
 )
-from ..validate.selector import DeterministicTestSelector, TestSelectionService as LegacySelector, _finalize_selection
+from ..validate.selector import DeterministicTestSelector, _finalize_selection
+from ..validate.selector import TestSelectionService as LegacySelector
 from . import history_v2 as v2
+
 
 class TestSelectionService(LegacySelector):
     """Reproduce the archived V2 comparator without changing the team default."""

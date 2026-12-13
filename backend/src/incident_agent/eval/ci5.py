@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from math import isfinite
 from pathlib import Path
+
 from .bench5 import OUT
 from .priority import Signal
 from .scale5 import solve
@@ -40,7 +41,7 @@ def ingest(records):
         if row.get("outcome") not in ("passed", "failed", "error", "skipped"):
             raise ValueError("Invalid outcome")
         for field in ("regression_relevant", "confirmed_regression", "flaky_failure", "critical"):
-            if row.get(field) is not None and type(row[field]) != bool:
+            if row.get(field) is not None and type(row[field]) is not bool:
                 raise ValueError(field)
         if (row.get("confirmed_regression") or row.get("flaky_failure")) and (
                 row["outcome"] != "failed" or

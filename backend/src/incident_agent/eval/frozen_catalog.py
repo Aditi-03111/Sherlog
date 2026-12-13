@@ -1,6 +1,7 @@
 """Phase 1 fixture. Never used to authorize execution targets."""
 import json
 from pathlib import Path
+
 from ..models import CandidateTest
 
 

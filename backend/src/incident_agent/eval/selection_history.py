@@ -11,9 +11,9 @@ import sklearn
 from pydantic import Field
 
 from ..models import TestHistoryRecord, TestSelectionRequest
-from .frozen_catalog import default_test_catalog
 from ..validate.features import HistoryIndex
 from ..validate.selector import TestSelectionService
+from .frozen_catalog import default_test_catalog
 
 SEED = 20261213
 SPLITS = {"train": 60, "validation": 15, "test": 15}

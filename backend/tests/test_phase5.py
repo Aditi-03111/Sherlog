@@ -6,8 +6,8 @@ import pytest
 from incident_agent.eval.bench5 import fixture, measure
 from incident_agent.eval.cal5 import calibrators, reliability, windows
 from incident_agent.eval.ci5 import ingest, replay
-from incident_agent.eval.scale5 import solve
 from incident_agent.eval.priority import Signal
+from incident_agent.eval.scale5 import solve
 
 
 @pytest.mark.parametrize("mode", ["auto", "exact", "dp", "greedy", "hybrid"])

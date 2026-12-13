@@ -12,6 +12,7 @@ services:
     environment:
       # Use configured integrations by default; set MOCK_MODE=true for offline demos.
       MOCK_MODE: "${MOCK_MODE:-false}"
+      APP_INSTANCE_ID: "aegis-api-1"
       DATABASE_URL: "postgresql+psycopg2://incident:incident@postgres:5432/incidents"
       REDIS_URL: "redis://redis:6379/0"
     depends_on:
@@ -19,6 +20,30 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    image: aegis:demo
+    pull_policy: never
+    command: ["python", "-m", "incident_agent.worker", "--worker-id", "aegis-worker-1"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MOCK_MODE: "${MOCK_MODE:-false}"
+      APP_INSTANCE_ID: "aegis-worker-1"
+      DATABASE_URL: "postgresql+psycopg2://incident:incident@postgres:5432/incidents"
+      REDIS_URL: "redis://redis:6379/0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from incident_agent.store import get_store; s=get_store(); s.check_database(); assert s._redis is not None and s._redis.ping()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   postgres:

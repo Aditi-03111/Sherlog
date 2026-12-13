@@ -1,0 +1,2 @@
+# Load-testing dependencies (kept separate from runtime/demo image)
+locust>=2.31,<3.0

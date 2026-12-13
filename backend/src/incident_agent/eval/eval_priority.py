@@ -25,7 +25,7 @@ def windows(seed):
     assert all(c["index"] == i and c["split"] == ("train" if i < 400 else "validation")
                for i, c in enumerate(prefix))
     assert len({c["commit_sha"] for c in prefix}) == 500
-    assert all(a["timestamp"] < b["timestamp"] for a, b in zip(prefix, prefix[1:]))
+    assert all(a["timestamp"] < b["timestamp"] for a, b in zip(prefix, prefix[1:], strict=False))
     return dict(tests=generated["tests"], commits=prefix[:450]), prefix[450:]
 
 

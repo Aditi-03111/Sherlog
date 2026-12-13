@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from time import perf_counter_ns
 
 from .bench5 import OUT
-from .cal5 import fit, pairs, reliability, prev, p4, windows
+from .cal5 import fit, p4, pairs, prev, reliability, windows
 from .scale5 import solve
 
 SEEDS = (270101, 270201, 270301, 270401, 270501)
@@ -44,7 +44,7 @@ def evaluate(seed, data, fitted, ledger):
     rng = random.Random(seed)
     for c, items, v in rows:
         raw = v["phase2"]
-        cal = dict(zip(raw, map(float, maps[config["choice"]](list(raw.values())))))
+        cal = dict(zip(raw, map(float, maps[config["choice"]](list(raw.values()))), strict=False))
         kw = dict(files=c["changed_files"], coverage=coverage,
                   critical=c["incident_severity"] == "critical",
                   risk_weight=config["w4"][0], penalty=config["w4"][1])
@@ -62,7 +62,7 @@ def evaluate(seed, data, fitted, ledger):
             decisions = {}
             record["decisions"][budget] = dict(limits=lim, plans=decisions)
 
-            def add(name, fn):
+            def add(name, fn, base=base, budget=budget, c=c, decisions=decisions, items=items, lim=lim, protected=protected):
                 start = perf_counter_ns()
                 selected = set(fn())
                 elapsed = perf_counter_ns()-start
@@ -76,20 +76,20 @@ def evaluate(seed, data, fitted, ledger):
 
             for name, values in (("random", random_scores), ("rule", v["fallback"]),
                                  ("history", history), ("short", short), ("p2", raw)):
-                add(name, lambda: prev.reference(items, values, **lim))
-            add("p3", lambda: prev.policy(items, v, lim, config["w3"]).selected)
-            add("p4", lambda: p4.planner(c, items, v, catalog).select(
+                add(name, lambda items=items, lim=lim, values=values: prev.reference(items, values, **lim))
+            add("p3", lambda items=items, lim=lim, v=v: prev.policy(items, v, lim, config["w3"]).selected)
+            add("p4", lambda c=c, items=items, lim=lim, v=v: p4.planner(c, items, v, catalog).select(
                 risk_weight=config["w4"][0], penalty=config["w4"][1], **lim).selected)
 
-            def choose(values, omit=None):
+            def choose(values, omit=None, items=items, kw=kw, lim=lim):
                 return solve(items, values, **kw, **lim, work=4096, memory_mb=2,
                              omit=omit, algorithm="greedy" if omit == "optimizer" else "auto").selected
 
-            add("raw5", lambda: choose(raw))
-            add("cal5", lambda: choose(cal))
+            add("raw5", lambda raw=raw: choose(raw))
+            add("cal5", lambda cal=cal: choose(cal))
             if budget == "30s":
                 for part in ABLATE:
-                    add("no_"+part, lambda: choose(None if part == "ml" else cal, part))
+                    add("no_"+part, lambda cal=cal, part=part: choose(None if part == "ml" else cal, part))
         ledger.write(json.dumps(record, separators=(",", ":"))+"\n")
     return dict(config=config, curves=curves, totals={b: {k: metrics(t) for k, t in methods.items()}
                                                     for b, methods in totals.items()})

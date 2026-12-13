@@ -1,6 +1,7 @@
 """Offline adaptive selection with hard cardinality and millisecond caps."""
 from dataclasses import dataclass, replace
 from math import ceil, isfinite
+
 from .critical import MAX_EXACT, Planner, risk_signal
 
 
@@ -23,8 +24,10 @@ def pack(rows, cap, budget, mode):
     # A shortest-protected prefix attains maximum feasible protection.
     safe = sorted((r for r in rows if r[2]), key=lambda r: (r[1], -r[3], r[0]))
     rest = [r for r in rows if not r[2] and r[3] > 0]
-    order = lambda r: (-r[3], r[1], r[0])
-    density = lambda r: (-r[3]/r[1], *order(r))
+    def order(r):
+        return (-r[3], r[1], r[0])
+    def density(r):
+        return (-r[3]/r[1], *order(r))
 
     def fill(seq):
         picked, left = [], budget
@@ -74,7 +77,7 @@ def solve(items, scores, *, files=(), coverage=None, critical=False, risk_weight
     if len({x.test_id for x in items}) != len(items):
         raise ValueError("Repeated test")
     for limit in (budget_ms, max_tests):
-        if limit is not None and (type(limit) != int or limit < 0):
+        if limit is not None and (type(limit) is not int or limit < 0):
             raise ValueError("Invalid limit")
     if algorithm not in ("auto", "exact", "greedy", "dp", "hybrid"):
         raise ValueError("Unknown solver")

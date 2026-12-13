@@ -7,6 +7,7 @@ fully in *mock mode* using synthetic evidence, so it works out of the box.
 
 from __future__ import annotations
 
+import socket
 from functools import lru_cache
 from typing import Literal, Optional
 
@@ -37,6 +38,7 @@ class Settings(BaseSettings):
     # ---- App ----
     app_name: str = "aegis"
     app_env: Literal["development", "production"] = "development"
+    app_instance_id: Optional[str] = None
     log_level: str = "INFO"
     host: str = "0.0.0.0"
     port: int = 8000
@@ -80,6 +82,17 @@ class Settings(BaseSettings):
     # ---- Storage ----
     database_url: Optional[str] = None
     redis_url: Optional[str] = None
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_timeout_seconds: float = 10.0
+    db_pool_recycle_seconds: int = 1800
+
+    # ---- Concurrency & Background Jobs ----
+    enable_parallel_collectors: bool = True
+    collector_max_workers: int = 7
+    job_poll_timeout_seconds: int = 2
+    job_lock_ttl_seconds: int = 180
+    report_lock_ttl_seconds: int = 30
 
     # ---- Security & Reliability ----
     api_auth_token: Optional[str] = None
@@ -106,6 +119,7 @@ class Settings(BaseSettings):
     remediation_state_path: Optional[str] = None
 
     @field_validator(
+        "app_instance_id",
         "llm_model",
         "gemini_api_key",
         "openai_api_key",
@@ -150,6 +164,9 @@ class Settings(BaseSettings):
             "openai": self.openai_api_key,
             "anthropic": self.anthropic_api_key,
         }.get(provider)
+
+    def resolved_instance_id(self) -> str:
+        return self.app_instance_id or socket.gethostname()
 
     def resolved_model(self, provider: str) -> str:
         return self.llm_model or DEFAULT_MODELS.get(provider, "rule-based-v1")

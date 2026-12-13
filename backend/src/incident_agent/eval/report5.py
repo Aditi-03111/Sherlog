@@ -1,9 +1,11 @@
 """Render charts only from completed runs."""
 import json
 import os
+
 os.environ.setdefault("MPLBACKEND", "Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+
 from .stats5 import OUT, SEEDS, analyze, ci_stats
 
 plt.rcParams.update({"axes.spines.right": False, "axes.spines.top": False,
@@ -25,7 +27,7 @@ def reference():
     data = json.loads((OUT/"scale.json").read_text())
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     for ax, key, label in zip(axes, ("latency_ms", "peak_bytes"),
-                              ("Median planner time (ms)", "Peak traced allocations (MiB)")):
+                              ("Median planner time (ms)", "Peak traced allocations (MiB)"), strict=False):
         for mode in ("greedy", "dp", "hybrid", "auto", "exact"):
             rows = [r for r in data if r["method"] == mode]
             ax.loglog([r["n"] for r in rows], [r[key]/(1 if key=="latency_ms" else 2**20)
@@ -60,19 +62,19 @@ def reference():
 def charts(pool, runs):
     fig, axes = plt.subplots(2, 2, figsize=(12, 9))
     for name, label in LABEL.items():
-        for ax, key in zip(axes[0], ("recall","critical_recall")):
+        for ax, key in zip(axes[0], ("recall","critical_recall"), strict=False):
             times = [15,30,60,120]
             ax.plot(times, [pool[f"{s}s"][name][key]*100 for s in times], marker="o", label=label)
             ax.set(title=key.replace("_"," ").title()+" (%)", xlabel="Budget (seconds)", xticks=times)
         points = sorted((r[name]["mean_seconds"], r[name]["recall"]*100) for r in pool.values())
-        axes[1,0].scatter(*zip(*points), label=label, s=26)
+        axes[1,0].scatter(*zip(*points, strict=False), label=label, s=26)
     axes[0,0].legend(frameon=False, fontsize=8)
     frontier = []
     for cost, recall in sorted((d["mean_seconds"], d["recall"]*100) for g in pool.values()
                                for k,d in g.items() if not k.startswith("no_")):
         if not frontier or recall > frontier[-1][1]:
             frontier.append((cost,recall))
-    axes[1,0].plot(*zip(*frontier), color="#333333", ls=":", label="Pareto frontier (9 methods)")
+    axes[1,0].plot(*zip(*frontier, strict=False), color="#333333", ls=":", label="Pareto frontier (9 methods)")
     axes[1,0].set(xlabel="Estimated seconds per commit", ylabel="Recall (%)", title="Cost and coverage")
     axes[1,0].legend(frameon=False, fontsize=8)
     base = pool["30s"]
@@ -94,10 +96,10 @@ def charts(pool, runs):
         for _, rows in sorted(groups.items()):
             n, p, y = np.sum(rows,axis=0)
             points.append((p/n,y/n))
-        axes[0].plot(*zip(*points), marker="o",label=name)
+        axes[0].plot(*zip(*points, strict=False), marker="o",label=name)
         axes[1].bar(np.arange(len(runs))+.25*i,[r["brier"] for r in curves],width=.24,label=name)
         for j,c in enumerate(curves):
-            axes[2].plot(*zip(*reversed(c["pr"])), color=f"C{i}", alpha=.55, lw=1,
+            axes[2].plot(*zip(*reversed(c["pr"]), strict=False), color=f"C{i}", alpha=.55, lw=1,
                          label=name if j==0 else None)
     axes[0].set(title="Reliability", xlabel="Mean prediction", ylabel="Observed relevance")
     axes[1].set(title="Brier score", xlabel="Seed index", xticks=np.arange(len(runs))+.25,

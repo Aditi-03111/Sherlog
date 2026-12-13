@@ -39,3 +39,5 @@ logs/
 
 /backend/ml_artifacts/*
 !/backend/ml_artifacts/validate.joblib
+
+ops/loadtest/results/

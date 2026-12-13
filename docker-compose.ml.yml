@@ -1,5 +1,4 @@
-services:
-  app:
+x-phase6: &phase6
     env_file:
       - ./ops/phase6.pin
     environment:
@@ -17,6 +16,11 @@ services:
         read_only: true
         bind:
           create_host_path: false
+services:
+  worker:
+    <<: *phase6
+  app:
+    <<: *phase6
     healthcheck:
       test:
         - CMD

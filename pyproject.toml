@@ -58,7 +58,7 @@ where = ["backend/src"]
 pythonpath = ["backend/src"]
 testpaths = ["backend/tests"]
 asyncio_mode = "auto"
-addopts = "-p no:langsmith"
+addopts = "-p no:langsmith -p no:langsmith_plugin -p no:locust"
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]
